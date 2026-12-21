@@ -7,10 +7,12 @@ add_library(omtaudio_core STATIC
     include/omtaudio/receiver.h
     include/omtaudio/sender.h
     include/omtaudio/mock.h
+    include/omtaudio/host_time.h
     src/omtaudio.cpp
     src/receiver.cpp
     src/sender.cpp
     src/cycle_clock.h
+    src/host_timeline.h
     src/planar_ring.h
     src/dsp/resampler.h
     src/dsp/resampler.cpp

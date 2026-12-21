@@ -51,13 +51,24 @@ public:
     void write(int firstChannel, int numChannels, const float* const* src, int numSamples,
                double hostSampleRate) noexcept;
 
+    /// Same, aligned by host time: contributions for timeline position T from
+    /// every instance land in the same frame of the OMT stream, even when tracks
+    /// are rendered ahead of time or with different block sizes (REAPER
+    /// anticipative FX). A block is sent once every active contributor has
+    /// written it (adds the render-ahead spread to the latency). time.valid ==
+    /// false (or a non-advancing time) behaves like the overload above.
+    void write(int firstChannel, int numChannels, const float* const* src, int numSamples,
+               double hostSampleRate, const HostTime& time) noexcept;
+
     SenderStatus status() const;
 
 private:
     SenderHandle(std::shared_ptr<detail::SenderEngine> engine, int tapId);
     std::shared_ptr<detail::SenderEngine> engine_;
     int tapId_ = 0;
+    int slot_ = -1;                 // contributor slot for host-time alignment
     uint32_t myGen_ = 0xFFFFFFFFu;  // cycle tracking (audio thread only)
+    detail::TimelineTapState tl_;   // host-time tracking (audio thread only)
 };
 
 }  // namespace omtaudio

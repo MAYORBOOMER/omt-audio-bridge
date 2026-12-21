@@ -17,6 +17,7 @@
 #include "backend/backend.h"
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
+#include "host_timeline.h"
 #include "planar_ring.h"
 
 namespace omtaudio {
@@ -65,6 +66,8 @@ public:
     double sourceRate() const noexcept { return sourceRate_.load(std::memory_order_relaxed); }
 
     void read(uint32_t& myGen, int first, int count, float* const* dst, int numSamples, double hostRate) noexcept;
+    void readTimed(uint32_t& myGen, TimelineTapState& tap, int first, int count, float* const* dst, int numSamples,
+                   double hostRate, const HostTime& t) noexcept;
     ReceiverStatus status() const;
 
 private:
@@ -77,6 +80,24 @@ private:
         targetMs_.store(std::clamp(t, kMinTargetLatencyMs, kMaxTargetLatencyMs));
     }
     void run();
+    /// Copies [start, start+n) of the ring into dst (channels first..), zero
+    /// filling what is missing. Returns the samples that were really available.
+    int copyOut(const PlanarRing& r, int64_t w, int64_t start, int first, int count, float* const* dst, int offset,
+                int n) noexcept {
+        int64_t avail = w - start;
+        if (avail > r.capacity - n) avail = 0;           // overwritten: treat as missing
+        if (w - start > r.capacity) avail = 0;
+        const int have = static_cast<int>(std::clamp<int64_t>(avail, 0, n));
+        for (int i = 0; i < count; ++i) {
+            float* d = dst[i];
+            if (!d) continue;
+            const int c = first + i;
+            if (c >= 0 && c < r.channels && have > 0) r.readChan(c, start, d + offset, have);
+            else if (have > 0) std::memset(d + offset, 0, sizeof(float) * static_cast<size_t>(have));
+            if (have < n) std::memset(d + offset + have, 0, sizeof(float) * static_cast<size_t>(n - have));
+        }
+        return have;
+    }
     void zeroDst(int count, float* const* dst, int offset, int n) noexcept {
         for (int i = 0; i < count; ++i)
             if (dst[i]) std::memset(dst[i] + offset, 0, sizeof(float) * static_cast<size_t>(n));
@@ -100,6 +121,17 @@ private:
     std::atomic<int64_t> advPos_{0};
     std::atomic<int64_t> advNs_{0};
     std::atomic<int32_t> advLen_{0};
+    void recordAdvance(int64_t pos, int32_t n) noexcept {
+        advSeq_.fetch_add(1, std::memory_order_acq_rel);  // odd: writing
+        advPos_.store(pos, std::memory_order_relaxed);
+        advNs_.store(steadyNowNs(), std::memory_order_relaxed);
+        advLen_.store(n, std::memory_order_relaxed);
+        advSeq_.fetch_add(1, std::memory_order_release);  // even: done
+    }
+    // Host-time alignment.
+    HostTimeline timeline_;
+    std::atomic<uint64_t> timeReads_{0};
+    std::atomic<bool> timeMode_{false};
 
     // Parameters.
     std::atomic<double> hostRate_{0.0};
@@ -157,28 +189,51 @@ void ReceiverEngine::read(uint32_t& myGen, int first, int count, float* const* d
             },
             &advanced, nullptr);
 
-        if (advanced) {
-            const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                   std::chrono::steady_clock::now().time_since_epoch()).count();
-            advSeq_.fetch_add(1, std::memory_order_acq_rel);  // odd: writing
-            advPos_.store(start, std::memory_order_relaxed);
-            advNs_.store(ns, std::memory_order_relaxed);
-            advLen_.store(n, std::memory_order_relaxed);
-            advSeq_.fetch_add(1, std::memory_order_release);  // even: done
-        }
-        int64_t avail = w - start;
-        if (avail > r.capacity - n) avail = 0;  // overwritten: treat as missing
-        const int have = static_cast<int>(std::clamp<int64_t>(avail, 0, n));
-        for (int i = 0; i < count; ++i) {
-            float* d = dst[i];
-            if (!d) continue;
-            const int c = first + i;
-            if (c >= 0 && c < r.channels && have > 0) r.readChan(c, start, d + offset, have);
-            else if (have > 0) std::memset(d + offset, 0, sizeof(float) * static_cast<size_t>(have));
-            if (have < n) std::memset(d + offset + have, 0, sizeof(float) * static_cast<size_t>(n - have));
-        }
+        if (advanced) recordAdvance(start, n);
+        const int have = copyOut(r, w, start, first, count, dst, offset, n);
         if (have < n && advanced && state_.load(std::memory_order_relaxed) == static_cast<int>(ConnectionState::Connected))
             underruns_.fetch_add(1, std::memory_order_relaxed);
+        offset += n;
+    }
+}
+
+void ReceiverEngine::readTimed(uint32_t& myGen, TimelineTapState& tap, int first, int count, float* const* dst,
+                               int numSamples, double hostRate, const HostTime& t) noexcept {
+    if (numSamples <= 0 || count <= 0 || !dst) return;
+    // No usable host time, or a time that does not advance (transport stopped):
+    // processing-order alignment. The next valid time counts as a jump.
+    if (!t.valid || (tap.rawValid && t.samples == tap.lastRaw)) {
+        tap.rawValid = t.valid;
+        tap.lastRaw = t.samples;
+        tap.forceJump = true;
+        read(myGen, first, count, dst, numSamples, hostRate);
+        return;
+    }
+    tap.rawValid = true;
+    tap.lastRaw = t.samples;
+    if (hostRate > 0 && hostRate != hostRate_.load(std::memory_order_relaxed))
+        hostRate_.store(hostRate, std::memory_order_relaxed);
+    readCount_.fetch_add(1, std::memory_order_relaxed);
+    timeReads_.fetch_add(1, std::memory_order_relaxed);
+
+    RingSlot::Guard g(ring_);
+    const int64_t maxBlock = maxBlock_.load(std::memory_order_relaxed);
+    const int64_t joinTol = std::max<int64_t>(4096, 4 * maxBlock);
+    int offset = 0;
+    while (offset < numSamples) {
+        const int n = std::min({numSamples - offset, kMaxBlockSize, CycleClock::kMaxLen});
+        const int64_t w = written_.load(std::memory_order_acquire);
+        const int64_t target = targetSamples_.load(std::memory_order_relaxed);
+        const auto m = timeline_.map(tap, t.samples + offset, n, w - target - n, joinTol);
+        if (m.raisedLead) recordAdvance(m.pos, n);
+        if (!g) {
+            zeroDst(count, dst, offset, n);
+        } else {
+            const int have = copyOut(*g.get(), w, m.pos, first, count, dst, offset, n);
+            if (have < n && m.raisedLead &&
+                state_.load(std::memory_order_relaxed) == static_cast<int>(ConnectionState::Connected))
+                underruns_.fetch_add(1, std::memory_order_relaxed);
+        }
         offset += n;
     }
 }
@@ -200,7 +255,8 @@ void ReceiverEngine::run() {
     double settleSec = 0, settleSum = 0, setPoint = 0;
     int settleN = 0;
     bool needResync = true;
-    uint64_t lastReadCount = 0;
+    uint64_t lastReadCount = 0, lastTimeReads = 0;
+    auto lastTimeChange = clock::now() - std::chrono::seconds(10);
     auto lastReadChange = clock::now() - std::chrono::seconds(10);
     auto lastFrame = clock::now();
     auto lastStats = clock::now();
@@ -230,6 +286,13 @@ void ReceiverEngine::run() {
             lastReadChange = now;
         }
         const bool readersActive = (now - lastReadChange) < std::chrono::milliseconds(300);
+        const uint64_t tr = timeReads_.load(std::memory_order_relaxed);
+        if (tr != lastTimeReads) {
+            lastTimeReads = tr;
+            lastTimeChange = now;
+        }
+        const bool timeMode = timeline_.anchored() && (now - lastTimeChange) < std::chrono::milliseconds(300);
+        timeMode_.store(timeMode, std::memory_order_relaxed);
         if (now - lastStats > std::chrono::milliseconds(500)) {
             lastStats = now;
             bytes_.store(conn->bytesReceived());
@@ -282,8 +345,11 @@ void ReceiverEngine::run() {
 
         // Where are the readers? fill = written - (start of current block + its length).
         int64_t w = written_.load(std::memory_order_relaxed);
-        const Cycle cyc = CycleClock::unpack(clock_.loadWord(), w);
-        const int64_t consumed = cyc.pos + cyc.len;
+        int64_t consumed = 0;
+        if (!(timeMode && timeline_.leadStreamEnd(consumed))) {
+            const Cycle cyc = CycleClock::unpack(clock_.loadWord(), w);
+            consumed = cyc.pos + cyc.len;
+        }
         int64_t fill = w - consumed;
 
         if (needResync || fill < 0) {
@@ -301,6 +367,17 @@ void ReceiverEngine::run() {
             rs.setCorrection(integ);  // keep the learned drift
             if (!needResync || everReceived) resyncs_.fetch_add(1, std::memory_order_relaxed);
             needResync = false;
+        }
+
+        // Host-time mode: far too much buffered -> move every instance forward
+        // together (in processing-order mode the readers do this themselves).
+        if (timeMode && readersActive && fill > 2 * target + 2 * maxBlock + 4096) {
+            timeline_.shift(fill - target);
+            fill = target;
+            avgFill = static_cast<double>(target);
+            settleSec = settleSum = 0;
+            settleN = 0;
+            resyncs_.fetch_add(1, std::memory_order_relaxed);
         }
 
         if (!readersActive && fill > target) {
@@ -379,6 +456,8 @@ ReceiverStatus ReceiverEngine::status() const {
     s.underruns = underruns_.load();
     s.resyncs = resyncs_.load();
     s.bytesReceived = bytes_.load();
+    s.hostTimeAligned = timeMode_.load();
+    s.timelineJumps = timeline_.jumps();
     return s;
 }
 
@@ -437,6 +516,11 @@ double ReceiverHandle::sourceSampleRate() const noexcept { return engine_->sourc
 void ReceiverHandle::read(int firstChannel, int numChannels, float* const* dst, int numSamples,
                           double hostSampleRate) noexcept {
     engine_->read(myGen_, firstChannel, numChannels, dst, numSamples, hostSampleRate);
+}
+
+void ReceiverHandle::read(int firstChannel, int numChannels, float* const* dst, int numSamples,
+                          double hostSampleRate, const HostTime& time) noexcept {
+    engine_->readTimed(myGen_, tl_, firstChannel, numChannels, dst, numSamples, hostSampleRate, time);
 }
 
 ReceiverStatus ReceiverHandle::status() const {

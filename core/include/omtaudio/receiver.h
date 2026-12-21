@@ -57,6 +57,16 @@ public:
     void read(int firstChannel, int numChannels, float* const* dst, int numSamples,
               double hostSampleRate) noexcept;
 
+    /// Same, aligned by host time: every instance that reads timeline position
+    /// T gets the same stream sample, even if tracks are rendered ahead of time,
+    /// in any order, on any thread, or with different block sizes (REAPER
+    /// anticipative FX). Seek, loop and stop/start are handled (the stream
+    /// continues without repeating audio). With time.valid == false (or a time
+    /// that does not advance, e.g. transport stopped) it behaves like the
+    /// overload above. Instances of one source should all use this overload.
+    void read(int firstChannel, int numChannels, float* const* dst, int numSamples,
+              double hostSampleRate, const HostTime& time) noexcept;
+
     ReceiverStatus status() const;
 
 private:
@@ -65,6 +75,7 @@ private:
     int tapId_ = 0;
     double requestedLatencyMs_ = kDefaultTargetLatencyMs;
     uint32_t myGen_ = 0xFFFFFFFFu;  // cycle tracking (audio thread only)
+    detail::TimelineTapState tl_;   // host-time tracking (audio thread only)
 };
 
 }  // namespace omtaudio

@@ -19,6 +19,28 @@ constexpr double kDefaultTargetLatencyMs = 40.0;
 constexpr double kMinTargetLatencyMs = 5.0;
 constexpr double kMaxTargetLatencyMs = 500.0;
 
+/// Position of a block on the host's timeline, in samples at the host rate.
+/// Pass it to read()/write() so instances are aligned by host time instead of
+/// by processing order (needed for hosts that render tracks ahead of time or
+/// with different block sizes, e.g. REAPER's anticipative FX processing).
+/// Build it from a VST3 ProcessContext with hostTimeFromVst3() (host_time.h).
+struct HostTime {
+    int64_t samples = 0;  ///< Timeline position of the block's first sample.
+    bool valid = false;   ///< false: the host gave no usable time -> processing-order alignment.
+};
+
+namespace detail {
+/// Per-instance state for host-time alignment (owned by each handle).
+struct TimelineTapState {
+    uint32_t epoch = 0;
+    int64_t expectNext = 0;
+    int64_t lastRaw = 0;
+    bool hasHist = false;
+    bool forceJump = false;
+    bool rawValid = false;
+};
+}  // namespace detail
+
 /// Which OMT implementation the core uses.
 enum class BackendKind {
     Auto,    ///< libomt if it can be loaded; otherwise "unavailable" (never silently mock).
@@ -62,6 +84,8 @@ struct ReceiverStatus {
     uint64_t resyncs = 0;            ///< Hard buffer resets (after underrun/overrun/rate change).
     int64_t bytesReceived = 0;       ///< From libomt statistics (0 in mock).
     int users = 0;                   ///< Plugin instances sharing this connection.
+    bool hostTimeAligned = false;    ///< Instances are aligned by host time (else by processing order).
+    uint64_t timelineJumps = 0;      ///< Host timeline discontinuities handled (seek, loop, stop/start).
 };
 
 /// Snapshot of a sender. Values are shared by every instance writing to the same source.
@@ -76,6 +100,8 @@ struct SenderStatus {
     uint64_t framesSent = 0;
     uint64_t overruns = 0;           ///< Audio dropped because the network thread fell behind.
     int contributors = 0;            ///< Plugin instances writing into this source.
+    bool hostTimeAligned = false;    ///< Contributions are aligned by host time (else by processing order).
+    uint64_t timelineJumps = 0;      ///< Host timeline discontinuities handled.
 };
 
 const char* toString(ConnectionState s) noexcept;

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "omtaudio/host_time.h"
 #include "omtaudio/receiver.h"
 #include "omtaudio/sender.h"
 #include "omtaudio/types.h"

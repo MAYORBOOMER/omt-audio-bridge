@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -15,6 +16,7 @@
 #include "backend/backend.h"
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
+#include "host_timeline.h"
 #include "planar_ring.h"
 
 namespace omtaudio {
@@ -36,16 +38,32 @@ public:
 
     const std::string& name() const noexcept { return name_; }
 
-    int addTap(int channels) {
+    int addTap(int channels, int* slotOut) {
         std::lock_guard<std::mutex> lk(cfgM_);
         const int id = ++nextTap_;
         taps_[id] = std::clamp(channels, 1, kMaxChannels);
+        int slot = -1;
+        for (int i = 0; i < kMaxContrib; ++i)
+            if (!contrib_[i].used.load()) {
+                contrib_[i].lastNs.store(0);
+                contrib_[i].end.store(0);
+                contrib_[i].used.store(true);
+                slot = i;
+                break;
+            }
+        tapSlots_[id] = slot;
+        if (slotOut) *slotOut = slot;
         tapCount_.store(static_cast<int>(taps_.size()));
         updateChannelsLocked();
         return id;
     }
     void removeTap(int id) {
         std::lock_guard<std::mutex> lk(cfgM_);
+        auto it = tapSlots_.find(id);
+        if (it != tapSlots_.end()) {
+            if (it->second >= 0) contrib_[it->second].used.store(false);
+            tapSlots_.erase(it);
+        }
         taps_.erase(id);
         tapCount_.store(static_cast<int>(taps_.size()));
         updateChannelsLocked();
@@ -64,6 +82,8 @@ public:
     void setOutputRate(double r) { outputRate_.store(r > 0 ? r : 0.0); }
 
     void write(uint32_t& myGen, int first, int count, const float* const* src, int numSamples, double hostRate) noexcept;
+    void writeTimed(uint32_t& myGen, TimelineTapState& tap, int slot, int first, int count, const float* const* src,
+                    int numSamples, double hostRate, const HostTime& t) noexcept;
     SenderStatus status() const;
 
 private:
@@ -96,8 +116,23 @@ private:
     std::atomic<int64_t> committed_{0};  // end of complete data
     std::atomic<int> tapCount_{0};
 
+    // Host-time alignment: each contributor publishes how far it has written;
+    // the network thread sends up to the minimum over active contributors.
+    static constexpr int kMaxContrib = 64;
+    struct ContribSlot {
+        std::atomic<bool> used{false};
+        std::atomic<int64_t> end{0};
+        std::atomic<int64_t> lastNs{0};
+    };
+    ContribSlot contrib_[kMaxContrib];
+    HostTimeline timeline_;
+    std::atomic<uint64_t> timeWrites_{0};
+    std::atomic<bool> timeMode_{false};
+    std::atomic<int64_t> sentPos_{0};
+
     mutable std::mutex cfgM_;
     std::map<int, int> taps_;
+    std::map<int, int> tapSlots_;
     int nextTap_ = 0;
     std::atomic<int> channels_{1};
     std::atomic<double> hostRate_{0.0};
@@ -129,7 +164,9 @@ void SenderEngine::write(uint32_t& myGen, int first, int count, const float* con
         bool advanced = false;
         int64_t prevEnd = 0;
         const int64_t start = clock_.begin(
-            myGen, n, ref, [](int64_t p, bool) { return p; }, &advanced, &prevEnd);
+            myGen, n, ref,
+            // Stale position (e.g. back from host-time mode): continue at the commit point.
+            [ref](int64_t p, bool) { return p < ref ? ref : p; }, &advanced, &prevEnd);
         // A new cycle means every instance finished the previous block.
         if (advanced) atomicMax(committed_, prevEnd);
         for (int i = 0; i < count; ++i) {
@@ -139,6 +176,47 @@ void SenderEngine::write(uint32_t& myGen, int first, int count, const float* con
         }
         // Only one instance: the block is complete right away (saves one block of latency).
         if (single) atomicMax(committed_, start + n);
+        offset += n;
+    }
+}
+
+void SenderEngine::writeTimed(uint32_t& myGen, TimelineTapState& tap, int slot, int first, int count,
+                              const float* const* src, int numSamples, double hostRate, const HostTime& t) noexcept {
+    if (numSamples <= 0) return;
+    if (!t.valid || (tap.rawValid && t.samples == tap.lastRaw)) {
+        tap.rawValid = t.valid;
+        tap.lastRaw = t.samples;
+        tap.forceJump = true;
+        write(myGen, first, count, src, numSamples, hostRate);
+        return;
+    }
+    tap.rawValid = true;
+    tap.lastRaw = t.samples;
+    if (hostRate > 0 && hostRate != hostRate_.load(std::memory_order_relaxed))
+        hostRate_.store(hostRate, std::memory_order_relaxed);
+    timeWrites_.fetch_add(1, std::memory_order_relaxed);
+    RingSlot::Guard g(ring_);
+    if (!g) return;
+    PlanarRing& r = *g.get();
+    const int64_t maxBlock = maxBlock_.load(std::memory_order_relaxed);
+    const int64_t joinTol = std::max<int64_t>(4096, 4 * maxBlock);
+    int offset = 0;
+    while (offset < numSamples) {
+        const int n = std::min({numSamples - offset, kMaxBlockSize, CycleClock::kMaxLen});
+        const auto m = timeline_.map(tap, t.samples + offset, n, committed_.load(std::memory_order_acquire), joinTol);
+        const int64_t sent = sentPos_.load(std::memory_order_acquire);
+        // Too late (already sent) or so far ahead it would overwrite unsent audio: drop this block.
+        if (m.pos >= sent && m.pos + n - sent <= r.capacity - 2 * maxBlock) {
+            for (int i = 0; i < count; ++i) {
+                const int c = first + i;
+                if (c < 0 || c >= r.channels) continue;
+                r.writeChan(c, m.pos, (src && src[i]) ? src[i] + offset : nullptr, n);
+            }
+        }
+        if (slot >= 0) {
+            contrib_[slot].end.store(m.pos + n, std::memory_order_release);
+            contrib_[slot].lastNs.store(steadyNowNs(), std::memory_order_relaxed);
+        }
         offset += n;
     }
 }
@@ -157,6 +235,8 @@ void SenderEngine::run() {
     int64_t wireSamples = 0;
     const int64_t tsBase =
         std::chrono::duration_cast<std::chrono::microseconds>(clock::now().time_since_epoch()).count() * 10;
+    uint64_t lastTimeWrites = 0;
+    auto lastTimeChange = clock::now() - std::chrono::seconds(10);
     auto lastPoll = clock::now() - std::chrono::seconds(10);
     auto lastOpenTry = clock::now() - std::chrono::seconds(10);
     constexpr int kMaxFrame = 2048;
@@ -181,6 +261,26 @@ void SenderEngine::run() {
             }
         }
 
+        const uint64_t tw = timeWrites_.load(std::memory_order_relaxed);
+        if (tw != lastTimeWrites) {
+            lastTimeWrites = tw;
+            lastTimeChange = now;
+        }
+        const bool timeMode = timeline_.anchored() && (now - lastTimeChange) < std::chrono::milliseconds(300);
+        timeMode_.store(timeMode, std::memory_order_relaxed);
+        if (timeMode) {
+            // Complete up to where the slowest active contributor has written.
+            const int64_t nowNs = steadyNowNs();
+            int64_t minEnd = INT64_MAX;
+            for (auto& c : contrib_) {
+                if (!c.used.load(std::memory_order_acquire)) continue;
+                const int64_t ln = c.lastNs.load(std::memory_order_relaxed);
+                if (ln == 0 || nowNs - ln > 200'000'000) continue;  // idle/bypassed: not waited for
+                minEnd = std::min(minEnd, c.end.load(std::memory_order_acquire));
+            }
+            if (minEnd != INT64_MAX) atomicMax(committed_, minEnd);
+        }
+
         RingSlot::Guard g(ring_);
         if (!g) continue;
         PlanarRing& r = *g.get();
@@ -195,6 +295,7 @@ void SenderEngine::run() {
             sent = newSent;
         }
         if (sent > committed) sent = committed;  // ring was replaced / restarted
+        sentPos_.store(sent, std::memory_order_release);
         while (committed - sent > 0 && !stop_.load()) {
             const int k = static_cast<int>(std::min<int64_t>(committed - sent, kMaxFrame));
             const int ch = std::min(channels_.load(), r.channels);
@@ -202,6 +303,7 @@ void SenderEngine::run() {
             for (int c = 0; c < ch; ++c) r.readChan(c, sent, staging.data() + static_cast<size_t>(c) * k, k);
             r.zero(sent, k);  // channels nobody writes next time stay silent
             sent += k;
+            sentPos_.store(sent, std::memory_order_release);
             if (!conn) continue;  // keep draining so the ring never fills up
 
             double host = hostRate_.load();
@@ -254,6 +356,8 @@ SenderStatus SenderEngine::status() const {
     s.framesSent = framesSent_.load();
     s.overruns = overruns_.load();
     s.contributors = tapCount_.load();
+    s.hostTimeAligned = timeMode_.load();
+    s.timelineJumps = timeline_.jumps();
     return s;
 }
 
@@ -285,8 +389,11 @@ std::shared_ptr<SenderHandle> SenderHandle::acquire(const std::string& sourceNam
             reg.engines[sourceName] = eng;
         }
     }
-    const int id = eng->addTap(totalChannels);
-    return std::shared_ptr<SenderHandle>(new SenderHandle(std::move(eng), id));
+    int slot = -1;
+    const int id = eng->addTap(totalChannels, &slot);
+    auto h = std::shared_ptr<SenderHandle>(new SenderHandle(std::move(eng), id));
+    h->slot_ = slot;
+    return h;
 }
 
 SenderHandle::SenderHandle(std::shared_ptr<detail::SenderEngine> engine, int tapId)
@@ -305,6 +412,11 @@ void SenderHandle::setOutputSampleRate(double rate) { engine_->setOutputRate(rat
 void SenderHandle::write(int firstChannel, int numChannels, const float* const* src, int numSamples,
                          double hostSampleRate) noexcept {
     engine_->write(myGen_, firstChannel, numChannels, src, numSamples, hostSampleRate);
+}
+
+void SenderHandle::write(int firstChannel, int numChannels, const float* const* src, int numSamples,
+                         double hostSampleRate, const HostTime& time) noexcept {
+    engine_->writeTimed(myGen_, tl_, slot_, firstChannel, numChannels, src, numSamples, hostSampleRate, time);
 }
 
 SenderStatus SenderHandle::status() const { return engine_->status(); }

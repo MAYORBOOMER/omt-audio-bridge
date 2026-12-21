@@ -12,6 +12,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "cycle_clock.h"
@@ -311,6 +312,291 @@ static void testSenderAggregation(double seconds) {
     CHECK(lastRms > 0.1, "no audio after reconnect");
 }
 
+
+// ------------------------------------------------- host-time alignment ---
+// Simulated host: each track has its own block size and renders `aheadSec`
+// ahead of real time (REAPER anticipative FX). Tracks are processed in a
+// different order every pass. `jump(T)` models seek/loop: applied at block
+// starts, so each track jumps at a different wall-clock moment.
+
+struct SimTrack {
+    int block = 256;
+    double aheadSec = 0.0;
+    int64_t T = 0;          // host timeline position of the next block
+    int64_t rendered = 0;   // samples processed (wall-clock scheduling)
+    int pass = 0;           // increments on every timeline jump
+    bool stopped = false;   // transport stopped: T frozen
+    std::function<void(SimTrack&, int64_t T, int n)> process;
+};
+
+static void runHost(double rate, double seconds, std::vector<SimTrack>& tracks,
+                    const std::function<int64_t(int64_t)>& jump,
+                    const std::function<bool(double)>& stoppedAt = nullptr) {
+    const auto start = Clock::now();
+    unsigned rot = 0;
+    for (;;) {
+        const double el = std::chrono::duration<double>(Clock::now() - start).count();
+        if (el >= seconds) break;
+        const int64_t now = static_cast<int64_t>(el * rate);
+        const bool stopped = stoppedAt && stoppedAt(el);
+        ++rot;
+        for (size_t k = 0; k < tracks.size(); ++k) {
+            SimTrack& tr = tracks[(k + rot) % tracks.size()];
+            while (tr.rendered <= now + static_cast<int64_t>(tr.aheadSec * rate)) {
+                if (!stopped) {
+                    const int64_t j = jump ? jump(tr.T) : tr.T;
+                    if (j != tr.T) { tr.T = j; ++tr.pass; }
+                }
+                tr.stopped = stopped;
+                tr.process(tr, tr.T, tr.block);
+                if (!stopped) tr.T += tr.block;
+                tr.rendered += tr.block;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(700));
+    }
+}
+
+using Rec = std::unordered_map<int64_t, float>;
+static int64_t recKey(int pass, int64_t T) { return (int64_t(pass) << 40) + T; }
+
+static int compareRecs(const std::vector<Rec>& recs, size_t* compared) {
+    int mismatches = 0;
+    *compared = 0;
+    for (const auto& kv : recs[0]) {
+        bool all = true;
+        for (size_t i = 1; i < recs.size(); ++i) {
+            auto it = recs[i].find(kv.first);
+            if (it == recs[i].end()) { all = false; break; }
+            if (it->second != kv.second) { ++mismatches; break; }
+        }
+        if (all) ++*compared;
+    }
+    return mismatches;
+}
+
+static void testHostTimeAnticipative() {
+    std::printf("[host time: 4 tracks, blocks 128/256/96/512, rendered 200/0/60/120 ms ahead]\n");
+    const double rate = 48000;
+    const int blocks[4] = {128, 256, 96, 512};
+    const double ahead[4] = {0.2, 0.0, 0.06, 0.12};
+    std::vector<std::shared_ptr<ReceiverHandle>> h;
+    std::vector<Rec> rec(4);
+    std::vector<SimTrack> tracks(4);
+    const int64_t settle = static_cast<int64_t>(1.5 * rate);
+    uint64_t underrunsStartup = 0;
+    for (int i = 0; i < 4; ++i) {
+        h.push_back(ReceiverHandle::acquire("MOCK (Tone 2ch 48k)"));
+        h[i]->prepare(rate, 512);
+        tracks[i].block = blocks[i];
+        tracks[i].aheadSec = ahead[i];
+        tracks[i].process = [&, i](SimTrack& tr, int64_t T, int n) {
+            std::vector<float> buf(static_cast<size_t>(n));
+            float* d[1] = {buf.data()};
+            h[i]->read(0, 1, d, n, rate, HostTime{T, true});
+            if (T >= settle)
+                for (int k = 0; k < n; ++k) rec[i][recKey(tr.pass, T + k)] = buf[k];
+            if (i == 1 && T < settle) underrunsStartup = h[0]->status().underruns;
+        };
+    }
+    runHost(rate, 4.0, tracks, nullptr);
+    size_t compared = 0;
+    const int mism = compareRecs(rec, &compared);
+    const auto st = h[0]->status();
+    std::printf("  underruns during start-up %llu, after %llu\n", (unsigned long long)underrunsStartup,
+                (unsigned long long)(st.underruns - underrunsStartup));
+    // Signal check on track B (real time) samples, ordered by T.
+    std::vector<float> b;
+    for (int64_t T = settle; T < settle + 2 * 48000; ++T) {
+        auto it = rec[1].find(recKey(0, T));
+        if (it == rec[1].end()) {
+            if (b.empty()) continue;  // before B's first recorded block
+            break;
+        }
+        b.push_back(std::abs(it->second) > 0.5f ? 0.0f : it->second);
+    }
+    std::printf("  compared %zu samples, mismatches %d | aligned=%d jumps=%llu underruns=%llu resyncs=%llu buffered=%.1fms | B: %.2f Hz rms %.3f\n",
+                compared, mism, st.hostTimeAligned, (unsigned long long)st.timelineJumps,
+                (unsigned long long)st.underruns, (unsigned long long)st.resyncs, st.bufferedMs,
+                estimateFreq(b, rate), rms(b));
+    CHECK(compared > 48000, "too few overlapping samples %zu", compared);
+    CHECK(mism == 0, "%d samples differ between tracks at the same host time", mism);
+    CHECK(st.hostTimeAligned, "not in host-time mode");
+    CHECK(st.underruns == underrunsStartup, "underruns after start-up");
+    CHECK(std::abs(estimateFreq(b, rate) - 220.0) < 0.5 && rms(b) > 0.15, "signal");
+}
+
+static void testHostTimeSeekLoop() {
+    std::printf("[host time: seek 1.5 s -> 10 s, then 0.61 s loop; tracks 128 @150 ms ahead, 256 @0, 192 @40 ms]\n");
+    const double rate = 48000;
+    const int64_t seekFrom = 72000, seekTo = 480000, loopLen = 29280, loopEnd = seekTo + loopLen;
+    auto jump = [&](int64_t T) -> int64_t {
+        if (T >= seekFrom && T < seekTo) return seekTo;
+        if (T >= loopEnd) return T - loopLen;
+        return T;
+    };
+    const int blocks[3] = {128, 256, 192};
+    const double ahead[3] = {0.15, 0.0, 0.04};
+    std::vector<std::shared_ptr<ReceiverHandle>> h;
+    std::vector<Rec> rec(3);
+    std::vector<SimTrack> tracks(3);
+    std::vector<double> lastPassRms(3, 0.0);
+    for (int i = 0; i < 3; ++i) {
+        h.push_back(ReceiverHandle::acquire("MOCK (Tone 8ch 48k)"));
+        h[i]->prepare(rate, 256);
+        tracks[i].block = blocks[i];
+        tracks[i].aheadSec = ahead[i];
+        tracks[i].process = [&, i](SimTrack& tr, int64_t T, int n) {
+            std::vector<float> buf(static_cast<size_t>(n));
+            float* d[1] = {buf.data()};
+            h[i]->read(2, 1, d, n, rate, HostTime{T, true});  // channel 3 (660 Hz)
+            if (tr.pass >= 1)
+                for (int k = 0; k < n; ++k) rec[i][recKey(tr.pass, T + k)] = buf[k];
+        };
+    }
+    runHost(rate, 4.5, tracks, jump);
+    // Skip pass 1 (just after the seek, buffer re-settling) when comparing.
+    for (auto& r : rec)
+        for (auto it = r.begin(); it != r.end();) it = ((it->first >> 40) <= 1) ? r.erase(it) : std::next(it);
+    size_t compared = 0;
+    const int mism = compareRecs(rec, &compared);
+    const auto st = h[0]->status();
+    const int passes = tracks[1].pass;
+    int maxPasses = 0;  // the track rendered furthest ahead may have looped once more
+    for (auto& t : tracks) maxPasses = std::max(maxPasses, t.pass);
+    // Stream must continue across loop passes (no replay): same T in two
+    // consecutive passes must carry different audio.
+    int same = 0, total = 0;
+    for (int p = 2; p + 1 < passes; ++p)
+        for (int64_t T = seekTo + 2000; T < seekTo + 4000; ++T) {
+            auto a = rec[1].find(recKey(p, T)), b = rec[1].find(recKey(p + 1, T));
+            if (a == rec[1].end() || b == rec[1].end()) continue;
+            ++total;
+            if (a->second == b->second) ++same;
+        }
+    std::vector<float> lastPass;
+    for (int64_t T = seekTo; T < loopEnd; ++T) {
+        auto it = rec[1].find(recKey(passes - 1, T));
+        if (it != rec[1].end()) lastPass.push_back(std::abs(it->second) > 0.5f ? 0.0f : it->second);
+    }
+    std::printf("  passes %d, timeline jumps %llu, compared %zu, mismatches %d, repeated %d/%d, last pass %.2f Hz rms %.3f, underruns %llu\n",
+                passes, (unsigned long long)st.timelineJumps, compared, mism, same, total,
+                estimateFreq(lastPass, rate), rms(lastPass), (unsigned long long)st.underruns);
+    CHECK(passes >= 4, "only %d passes", passes);
+    CHECK(st.timelineJumps == static_cast<uint64_t>(maxPasses), "jumps %llu != %d (one re-anchor per jump expected)",
+          (unsigned long long)st.timelineJumps, maxPasses);
+    CHECK(compared > 20000, "too few overlapping samples %zu", compared);
+    CHECK(mism == 0, "%d samples differ between tracks", mism);
+    CHECK(total > 0 && same < total / 10, "audio repeated across loop passes (%d/%d)", same, total);
+    CHECK(std::abs(estimateFreq(lastPass, rate) - 660.0) < 2.0 && rms(lastPass) > 0.15, "signal after loops");
+}
+
+static void testHostTimeTransportStop() {
+    std::printf("[host time: play 1.2 s, transport stopped 1.2 s (time frozen), play again]\n");
+    const double rate = 48000;
+    std::vector<std::shared_ptr<ReceiverHandle>> h;
+    std::vector<SimTrack> tracks(2);
+    std::vector<std::vector<float>> lastBuf(2);
+    int stoppedMismatch = 0, stoppedBlocks = 0;
+    std::vector<float> stopA, stopB;
+    for (int i = 0; i < 2; ++i) {
+        h.push_back(ReceiverHandle::acquire("MOCK (Tone 2ch 48k)"));
+        h[i]->prepare(rate, 256);
+        tracks[i].block = 256;
+        tracks[i].process = [&, i](SimTrack& tr, int64_t T, int n) {
+            std::vector<float> buf(static_cast<size_t>(n));
+            float* d[1] = {buf.data()};
+            h[i]->read(0, 1, d, n, rate, HostTime{T, true});
+            lastBuf[i] = buf;
+            if (tr.stopped) (i == 0 ? stopA : stopB).insert((i == 0 ? stopA : stopB).end(), buf.begin(), buf.end());
+        };
+    }
+    runHost(rate, 3.6, tracks, nullptr, [](double el) { return el > 1.2 && el < 2.4; });
+    // While stopped both tracks run in processing-order mode: same blocks.
+    const size_t m = std::min(stopA.size(), stopB.size());
+    for (size_t k = m / 2; k < m; ++k) if (stopA[k] != stopB[k]) ++stoppedMismatch;
+    (void)stoppedBlocks;
+    const auto st = h[0]->status();
+    std::printf("  stopped: %zu samples, mismatches %d | after restart: aligned=%d jumps=%llu rms %.3f\n", m,
+                stoppedMismatch, st.hostTimeAligned, (unsigned long long)st.timelineJumps, rms(lastBuf[0]));
+    CHECK(m > 20000 && stoppedMismatch == 0, "tracks differ while stopped (%d)", stoppedMismatch);
+    CHECK(st.hostTimeAligned, "not back in host-time mode");
+    CHECK(rms(lastBuf[0]) > 0.1 && lastBuf[0] == lastBuf[1], "audio/alignment after restart");
+}
+
+static void testHostTimeSender() {
+    std::printf("[host time sender: track A (128, 150 ms ahead) -> ch 1-2, track B (256, real time) -> ch 3-4]\n");
+    const double rate = 48000;
+    auto a = SenderHandle::acquire("TimeMulti", 4);
+    auto b = SenderHandle::acquire("TimeMulti", 4);
+    a->prepare(rate, 256);
+    b->prepare(rate, 256);
+    auto rcv = ReceiverHandle::acquire("MOCK (TimeMulti)");
+    rcv->prepare(rate, 256);
+    std::vector<SimTrack> tracks(3);
+    // Each sender writes sin(2*pi*f*T/rate) + a click at every whole second of T:
+    // if the two contributions were misaligned, the clicks would not coincide.
+    auto gen = [&](int ch, int64_t T, int n, std::vector<float>& out) {
+        out.resize(static_cast<size_t>(n));
+        const double f = 300.0 * (ch + 1);
+        for (int k = 0; k < n; ++k) {
+            const int64_t t = T + k;
+            out[k] = (t % 48000 == 0) ? 0.9f : static_cast<float>(0.3 * std::sin(2 * kPi * f * double(t % 4800000) / rate));
+        }
+    };
+    std::vector<std::vector<float>> got(4);
+    tracks[0].block = 128; tracks[0].aheadSec = 0.15;
+    tracks[0].process = [&](SimTrack&, int64_t T, int n) {
+        std::vector<float> c0, c1;
+        gen(0, T, n, c0); gen(1, T, n, c1);
+        const float* p[2] = {c0.data(), c1.data()};
+        a->write(0, 2, p, n, rate, HostTime{T, true});
+    };
+    tracks[1].block = 256; tracks[1].aheadSec = 0.0;
+    tracks[1].process = [&](SimTrack&, int64_t T, int n) {
+        std::vector<float> c2, c3;
+        gen(2, T, n, c2); gen(3, T, n, c3);
+        const float* p[2] = {c2.data(), c3.data()};
+        b->write(2, 2, p, n, rate, HostTime{T, true});
+    };
+    tracks[2].block = 256; tracks[2].aheadSec = 0.0;  // the receiver, as a plain real-time track
+    tracks[2].process = [&](SimTrack&, int64_t, int n) {
+        std::vector<std::vector<float>> o(4, std::vector<float>(static_cast<size_t>(n)));
+        float* d[4] = {o[0].data(), o[1].data(), o[2].data(), o[3].data()};
+        rcv->read(0, 4, d, n, rate);
+        for (int c = 0; c < 4; ++c) got[c].insert(got[c].end(), o[c].begin(), o[c].end());
+    };
+    runHost(rate, 4.0, tracks, nullptr);
+    const auto ss = a->status();
+    std::printf("  sender: aligned=%d frames=%llu overruns=%llu\n", ss.hostTimeAligned,
+                (unsigned long long)ss.framesSent, (unsigned long long)ss.overruns);
+    CHECK(ss.hostTimeAligned, "sender not in host-time mode");
+    // Click positions per channel in the second half.
+    // Clicks pass through the receiver's resampler (fractional phase when the
+    // drift loop corrects), so look for local maxima above 0.45, not exact 0.9.
+    std::vector<std::vector<size_t>> clicks(4);
+    for (int c = 0; c < 4; ++c) {
+        const auto& g = got[c];
+        for (size_t i = 24000 + 40; i + 40 < g.size(); ++i) {
+            if (g[i] <= 0.45f) continue;
+            bool peak = true;
+            for (size_t j = i - 40; j <= i + 40 && peak; ++j) if (g[j] > g[i]) peak = false;
+            if (peak) clicks[c].push_back(i);
+        }
+    }
+    std::printf("  clicks per channel: %zu %zu %zu %zu\n", clicks[0].size(), clicks[1].size(), clicks[2].size(), clicks[3].size());
+    CHECK(clicks[0].size() >= 1 && clicks[0] == clicks[1] && clicks[0] == clicks[2] && clicks[0] == clicks[3],
+          "contributions are not sample-aligned");
+    for (int c = 0; c < 4; ++c) {
+        std::vector<float> t(got[c].begin() + got[c].size() / 2, got[c].end());
+        for (size_t k = 0; k < t.size(); ++k)
+            if (std::abs(t[k]) > 0.45f) for (size_t j = (k > 30 ? k - 30 : 0); j < std::min(t.size(), k + 30); ++j) t[j] = 0.0f;
+        const double f = estimateFreq(t, rate);
+        std::printf("  ch%d %.2f Hz rms %.3f\n", c, f, rms(t));
+        CHECK(std::abs(f - 300.0 * (c + 1)) < 1.0 && std::abs(rms(t) - 0.3 / std::sqrt(2.0)) < 0.02, "ch%d signal", c);
+    }
+}
+
 static void testSampleRateConversionReceive() {
     // 44.1k source into a 48k host, and 96k source into a 44.1k host.
     testMockReceive(48000, "MOCK (Tone 2ch 44.1k)", 2, 2.5);
@@ -341,6 +627,10 @@ int main(int argc, char** argv) {
     testDrift(+500, quick ? 8.0 : 12.0);
     if (!quick) testDrift(-500, 12.0);
     testSenderAggregation(2.0);
+    testHostTimeAnticipative();
+    testHostTimeSeekLoop();
+    testHostTimeTransportStop();
+    testHostTimeSender();
 
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

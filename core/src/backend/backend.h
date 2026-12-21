@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+// Internal abstraction over the OMT implementation (libomt or mock).
+// Every method is called from non-audio threads only.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "omtaudio/types.h"
+
+namespace omtaudio::detail {
+
+/// A received audio frame. Pointers stay valid until the next receive call on
+/// the same connection.
+struct AudioFrameView {
+    int channels = 0;
+    int samples = 0;            // per channel
+    int sampleRate = 0;
+    int64_t timestamp = 0;      // 100 ns units
+    const float* planes[kMaxChannels] = {};
+};
+
+class IReceiveConn {
+public:
+    virtual ~IReceiveConn() = default;
+    /// Waits up to timeoutMs. Returns true with an audio frame.
+    virtual bool receiveAudio(AudioFrameView& out, int timeoutMs) = 0;
+    virtual int64_t bytesReceived() { return 0; }
+};
+
+class ISendConn {
+public:
+    virtual ~ISendConn() = default;
+    /// planar[0..channels-1], each `samples` long and contiguous in one block
+    /// (planar[c] == base + c*samples). timestamp in 100 ns units.
+    virtual bool sendAudio(const float* base, int channels, int samples, int sampleRate,
+                           int64_t timestamp) = 0;
+    virtual int connections() = 0;
+    virtual std::string address() = 0;
+};
+
+class IBackend {
+public:
+    virtual ~IBackend() = default;
+    virtual BackendInfo info() const = 0;
+    virtual std::vector<std::string> discover() = 0;
+    virtual std::unique_ptr<IReceiveConn> openReceiver(const std::string& address) = 0;
+    virtual std::unique_ptr<ISendConn> openSender(const std::string& name) = 0;
+};
+
+/// The process-wide backend (created on first use, never destroyed: libomt is
+/// a NativeAOT library and must not be unloaded).
+IBackend& backend();
+
+std::unique_ptr<IBackend> createMockBackend();
+std::unique_ptr<IBackend> createLibOmtBackend();  // returns an "unavailable" backend on failure
+
+void logLine(const std::string& s);
+
+}  // namespace omtaudio::detail

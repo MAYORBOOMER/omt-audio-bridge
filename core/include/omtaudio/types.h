@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+// OMT Audio Bridge - core public types.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace omtaudio {
+
+/// Maximum channels per OMT source (OMT protocol limit).
+constexpr int kMaxChannels = 32;
+
+/// Largest block size the core processes in one step. Bigger blocks passed to
+/// read()/write() are split internally (no allocation).
+constexpr int kMaxBlockSize = 8192;
+
+/// Default latency target for receivers (ms of audio buffered before playback).
+constexpr double kDefaultTargetLatencyMs = 40.0;
+constexpr double kMinTargetLatencyMs = 5.0;
+constexpr double kMaxTargetLatencyMs = 500.0;
+
+/// Which OMT implementation the core uses.
+enum class BackendKind {
+    Auto,    ///< libomt if it can be loaded; otherwise "unavailable" (never silently mock).
+    LibOMT,  ///< Real network through libomt (loaded at runtime).
+    Mock     ///< In-process fake network with test tone sources. No network, no libomt.
+};
+
+struct BackendInfo {
+    BackendKind kind = BackendKind::Auto;  ///< Resolved kind (LibOMT or Mock).
+    bool available = false;                ///< false when libomt could not be loaded.
+    std::string description;               ///< e.g. "libomt (C:\...\libomt.dll)" or "mock".
+    std::string error;                     ///< Load error, empty if none.
+};
+
+/// Quality of the sample-rate converter used for clock drift and rate conversion.
+enum class ResamplerQuality {
+    Linear,  ///< Cheapest. For tests or very high channel counts on weak CPUs.
+    Medium,  ///< 32-tap windowed sinc.
+    High     ///< 64-tap windowed sinc (default).
+};
+
+enum class ConnectionState {
+    Unavailable,  ///< Backend not available (libomt missing) or the connection could not be created.
+    Connecting,   ///< Created, no audio received yet.
+    Connected,    ///< Audio arriving.
+    NoSignal      ///< Was receiving, nothing in the last second (sender gone / network issue). Retries automatically.
+};
+
+/// Snapshot of a receiver. Values are shared by every instance using the same source.
+struct ReceiverStatus {
+    ConnectionState state = ConnectionState::Unavailable;
+    std::string source;              ///< "HOST (Name)"
+    int numChannels = 0;             ///< Channels in the last frame received.
+    double sourceSampleRate = 0.0;   ///< Sample rate of the OMT stream.
+    double hostSampleRate = 0.0;     ///< Sample rate the DAW asked for.
+    double targetLatencyMs = 0.0;    ///< Target buffer.
+    double bufferedMs = 0.0;         ///< Measured (smoothed) buffered audio. Approx. added latency.
+    double driftPpm = 0.0;           ///< Clock correction currently applied (+ = source faster than host).
+    uint64_t framesReceived = 0;     ///< OMT audio frames received.
+    uint64_t underruns = 0;          ///< Blocks where the DAW asked for more audio than was buffered.
+    uint64_t resyncs = 0;            ///< Hard buffer resets (after underrun/overrun/rate change).
+    int64_t bytesReceived = 0;       ///< From libomt statistics (0 in mock).
+    int users = 0;                   ///< Plugin instances sharing this connection.
+};
+
+/// Snapshot of a sender. Values are shared by every instance writing to the same source.
+struct SenderStatus {
+    bool available = false;          ///< false if the OMT sender could not be created.
+    std::string name;                ///< Name given to acquire().
+    std::string address;             ///< Full discovery name "HOST (Name)" once known.
+    int numChannels = 0;             ///< Channels per OMT frame (max requested by contributors).
+    double hostSampleRate = 0.0;
+    double outputSampleRate = 0.0;   ///< Rate on the wire (host rate unless overridden).
+    int connections = 0;             ///< omt_send_connections (receivers open 1-2 connections each).
+    uint64_t framesSent = 0;
+    uint64_t overruns = 0;           ///< Audio dropped because the network thread fell behind.
+    int contributors = 0;            ///< Plugin instances writing into this source.
+};
+
+const char* toString(ConnectionState s) noexcept;
+const char* toString(BackendKind k) noexcept;
+
+}  // namespace omtaudio

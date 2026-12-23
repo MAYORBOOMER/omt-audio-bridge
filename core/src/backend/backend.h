@@ -22,9 +22,17 @@ struct AudioFrameView {
     const float* planes[kMaxChannels] = {};
 };
 
+/// Is the other end the source that was asked for?
+enum class PeerIdentity {
+    Pending,  ///< not known yet (just connected, or the sender does not say)
+    Ok,       ///< it is, or it is a sender that cannot be checked (OBS, vMix...)
+    Wrong     ///< another source: its port was reused (see LibOmtReceive)
+};
+
 class IReceiveConn {
 public:
     virtual ~IReceiveConn() = default;
+    virtual PeerIdentity identity() { return PeerIdentity::Ok; }
     /// Waits up to timeoutMs. Returns true with an audio frame.
     virtual bool receiveAudio(AudioFrameView& out, int timeoutMs) = 0;
     virtual int64_t bytesReceived() { return 0; }
@@ -48,6 +56,9 @@ public:
     virtual std::vector<std::string> discover() = 0;
     virtual std::unique_ptr<IReceiveConn> openReceiver(const std::string& address) = 0;
     virtual std::unique_ptr<ISendConn> openSender(const std::string& name) = 0;
+    /// A new source is announced only after living this long, so names that a
+    /// DAW gives for an instant while it loads a project never reach the network.
+    virtual int announceDelayMs() const { return 0; }
 };
 
 /// The process-wide backend (created on first use, never destroyed: libomt is

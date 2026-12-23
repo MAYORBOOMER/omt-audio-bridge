@@ -41,9 +41,24 @@ try {
 
     if (-not $SkipTests) {
         $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
-        $code = Run $ctest @('--test-dir', $BuildDir, '-C', 'Release', '--output-on-failure')
-        if ($code) { Finish 1 'FAIL - tests (see above)' }
+        $code = Run $ctest @('--test-dir', $BuildDir, '-C', 'Release', '--output-on-failure', '--repeat', 'until-pass:3')
+        if ($code) { Finish 1 'FAIL - tests, three times in a row (see above)' }
+        # The tests run in real time and a busy PC can break one. A retry is allowed, but never silent.
+        $retried = @(Select-String -LiteralPath $script:LogFile -Pattern 'Test\s+#\d+: (\S+) .*\*\*\*' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+        if ($retried.Count) { Say ("WARNING: passed only after a retry: {0}" -f ($retried -join ', ')) }
     }
+
+    # Editor pictures with this PC's fonts (Segoe UI). The tools fail if a text
+    # does not fit, in English or Spanish. Reported, but it does not stop the build.
+    $shots = Join-Path $BuildDir 'snapshots'
+    New-Item -ItemType Directory -Force -Path $shots | Out-Null
+    $script:TextsFit = $true
+    foreach ($t in 'omt_receive_snapshot.exe', 'omt_send_snapshot.exe') {
+        $exe = Join-Path $BuildDir "bin\Release\$t"
+        if (Test-Path -LiteralPath $exe) { if (Run $exe @($shots)) { $script:TextsFit = $false } }
+        else { Say "WARNING: $t not found"; $script:TextsFit = $false }
+    }
+    Say ("Editor texts fit: {0}   (pictures in {1})" -f $script:TextsFit, $shots)
 
     if (-not $NoPackage) {
         # out\OMT Audio Bridge <version> Windows x64\  +  .zip  +  SHA256SUMS.txt

@@ -22,6 +22,9 @@ constexpr double kPi = 3.14159265358979323846;
 
 std::atomic<double> gSkewPpm{0.0};
 std::atomic<int> gFrameSize{1024};
+std::mutex gMisrouteM;
+std::string gMisrouteTo;
+int gMisrouteTimes = 0;
 
 struct TestSourceDef {
     const char* name;
@@ -163,9 +166,10 @@ private:
 
 class BusReceive final : public IReceiveConn {
 public:
-    explicit BusReceive(const std::string& addr) : sub_(std::make_shared<Subscriber>()) {
+    explicit BusReceive(const std::string& addr, bool wrong = false) : sub_(std::make_shared<Subscriber>()), wrong_(wrong) {
         Bus::get().subscribe(addr, sub_);
     }
+    PeerIdentity identity() override { return wrong_ ? PeerIdentity::Wrong : PeerIdentity::Ok; }
     bool receiveAudio(AudioFrameView& out, int timeoutMs) override {
         std::unique_lock<std::mutex> lk(sub_->m);
         if (!sub_->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] { return !sub_->q.empty(); }))
@@ -184,6 +188,7 @@ public:
 
 private:
     std::shared_ptr<Subscriber> sub_;
+    const bool wrong_;
     Frame cur_;
 };
 
@@ -220,6 +225,13 @@ public:
     std::unique_ptr<IReceiveConn> openReceiver(const std::string& address) override {
         for (const auto& t : kTestSources)
             if (address == t.name) return std::make_unique<ToneReceive>(t.channels, t.rate);
+        {
+            std::lock_guard<std::mutex> lk(gMisrouteM);
+            if (gMisrouteTimes > 0) {
+                --gMisrouteTimes;
+                return std::make_unique<BusReceive>(gMisrouteTo, !gMisrouteTo.empty());
+            }
+        }
         return std::make_unique<BusReceive>(address);  // waits for a mock sender with that address
     }
     std::unique_ptr<ISendConn> openSender(const std::string& name) override {
@@ -237,6 +249,11 @@ namespace omtaudio::mock {
 
 void setClockSkewPpm(double ppm) { detail::gSkewPpm.store(ppm); }
 void setTestFrameSize(int samples) { detail::gFrameSize.store(std::max(16, std::min(samples, 8192))); }
+void misrouteReceivers(const std::string& to, int times) {
+    std::lock_guard<std::mutex> lk(detail::gMisrouteM);
+    detail::gMisrouteTo = to;
+    detail::gMisrouteTimes = times;
+}
 std::vector<std::string> testSources() {
     std::vector<std::string> v;
     for (const auto& t : detail::kTestSources) v.emplace_back(t.name);

@@ -21,6 +21,16 @@ foreach(tool omt_testgen omt_probe)
     omtaudio_bundle_libomt(${tool})   # libomt next to the .exe
 endforeach()
 
+# Accuracy of the pitch and latency measurements, also close to the sync pulse.
+add_executable(omt_analyzer_test tools/analyzer_test.cpp)
+target_include_directories(omt_analyzer_test PRIVATE tools ${PROJECT_SOURCE_DIR}/core/src)
+target_link_libraries(omt_analyzer_test PRIVATE omtaudio::core Threads::Threads)
+if(WIN32)
+    target_link_libraries(omt_analyzer_test PRIVATE winmm shell32)
+endif()
+set_target_properties(omt_analyzer_test PROPERTIES FOLDER "tests")
+add_test(NAME omt_analyzer_test COMMAND omt_analyzer_test)
+
 # No network needed.
 add_test(NAME omt_tools_selftest COMMAND omt_probe --self-test --seconds 6)
 add_test(NAME omt_tools_reconnect COMMAND omt_probe --self-test --expect-drops --seconds 13)

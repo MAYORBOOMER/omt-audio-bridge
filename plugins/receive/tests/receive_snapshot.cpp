@@ -18,6 +18,12 @@
 #include "vstgui/lib/coffscreencontext.h"
 #include "vstgui/lib/platform/platformfactory.h"
 
+#ifdef _WIN32
+// VSTGUI's image code needs COM, as a DAW's main thread has. Declared by hand
+// to keep the macros of windows.h out of this file.
+extern "C" __declspec(dllimport) long __stdcall CoInitializeEx(void*, unsigned long);
+#endif
+
 void* moduleHandle = nullptr;  // used by the SDK's module init (no real module here)
 extern bool InitModule();
 extern bool DeinitModule();
@@ -54,7 +60,7 @@ void fakeStatus(ReceiveController* c, Scene scene, int meterCount, int active) {
     a->setString("backendErr", reinterpret_cast<const TChar*>(u""));
     a->setInt("offline", offline ? 1 : 0);
     a->setInt("prefetch", scene == Scene::Prefetch ? 1 : 0);
-    a->setFloat("effectiveTarget", 40);
+    a->setFloat("effectiveTarget", scene == Scene::Prefetch ? 341 : 40);  // the "in use" text must fit too
     a->setInt("processing", 1);
     float meters[32] = {};
     for (int i = 0; i < active && i < 32; ++i) meters[i] = 0.25f + 0.08f * float(i % 3);
@@ -118,6 +124,9 @@ int main(int argc, char** argv) {
     _putenv_s("OMTAUDIO_BACKEND", "mock");
 #else
     setenv("OMTAUDIO_BACKEND", "mock", 1);
+#endif
+#ifdef _WIN32
+    CoInitializeEx(nullptr, 2 /* COINIT_APARTMENTTHREADED */);
 #endif
     InitModule();
     bool ok = true;

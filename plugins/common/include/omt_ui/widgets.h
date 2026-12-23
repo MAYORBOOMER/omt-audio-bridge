@@ -407,11 +407,12 @@ private:
     bool editing_ = false;
 };
 
-/// The author's mark: badge and name. `badge` comes from authorBadge() and can
+/// The author's mark: the badge, which already carries the name. Smaller than
+/// this its lettering cannot be read. `badge` comes from authorBadge() and can
 /// be null; then only the name is drawn.
 class AuthorMarkView : public CView {
 public:
-    static constexpr double kBadge = 46;
+    static constexpr double kBadge = 84;
 
     AuthorMarkView(const CRect& r, SharedPointer<CBitmap> badge, const Theme* const* theme)
         : CView(r), badge_(std::move(badge)), theme_(theme) {
@@ -421,15 +422,14 @@ public:
     void draw(CDrawContext* ctx) override {
         const CRect r = getViewSize();
         ctx->setDrawMode(kAntiAliasing | kNonIntegralMode);
-        double textRight = r.right;
         if (badge_) {
             const double top = std::floor(r.getCenter().y - kBadge / 2);
             badge_->draw(ctx, CRect(r.right - kBadge, top, r.right, top + kBadge));
-            textRight -= kBadge + 10;
+        } else {
+            ctx->setFont(fontAuthor());
+            ctx->setFontColor((*theme_)->dim);
+            ctx->drawString("MAYOR BOOMER", r, kRightText);
         }
-        ctx->setFont(fontAuthor());
-        ctx->setFontColor((*theme_)->dim);
-        ctx->drawString("MAYOR BOOMER", CRect(r.left, r.top, textRight, r.bottom), kRightText);
         setDirty(false);
     }
 

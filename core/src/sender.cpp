@@ -240,11 +240,14 @@ void SenderEngine::run() {
     auto lastPoll = clock::now() - std::chrono::seconds(10);
     auto lastOpenTry = clock::now() - std::chrono::seconds(10);
     constexpr int kMaxFrame = 2048;
+    const auto born = clock::now();
 
     while (!stop_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         const auto now = clock::now();
-        if (!conn && now - lastOpenTry > std::chrono::seconds(1)) {
+        if (!conn && now - born < std::chrono::milliseconds(backend().announceDelayMs())) {
+            available_.store(backend().info().available);  // about to open
+        } else if (!conn && now - lastOpenTry > std::chrono::seconds(1)) {
             lastOpenTry = now;
             IBackend& be = backend();
             if (be.info().available) conn = be.openSender(name_);

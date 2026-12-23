@@ -4,10 +4,11 @@
 
 | Archivo | Qué hace | Log |
 |---|---|---|
-| `1 - Build release.bat` | Compila con VS 2022, corre `ctest`, deja el paquete en `out\` | `build\logs\build.log` |
+| `1 - Build release.bat` | Compila con VS 2022, corre `ctest`, revisa que los textos de la interfaz quepan (`build\snapshots`), deja el paquete en `out\` | `build\logs\build.log` |
 | `2 - Validate plugin.bat` | Validador del SDK (extendido) y pluginval nivel 8 (lo descarga la primera vez) | `build\logs\validate.log` |
 | `3 - Smoke test libomt.bat` | Núcleo contra libomt real: un proceso, dos procesos, 44.1/48/96 kHz, 32 canales, deriva. Unos 8 min; con `-Quick`, 2 min | `build\logs\smoke.log` |
 | `4 - Receive from OBS.bat` | Recibe 60 s de OBS (o de la fuente que se pase como argumento) | `build\logs\obs.log`, `obs.wav` |
+| `6 - Long test 30 min.bat` | Recibe 30 min de una fuente, idealmente de otro PC: cortes, saltos y deriva | `build\logs\long.log`, `long.csv` |
 | `5 - Test source 8ch.bat` | Publica "OMT Test 8ch" hasta cerrar la ventana | |
 
 Requisitos: Visual Studio 2022 con "Desarrollo para el escritorio con C++" (incluye CMake).
@@ -22,6 +23,7 @@ Requisitos: Visual Studio 2022 con "Desarrollo para el escritorio con C++" (incl
 | latency | De extremo a extremo, por el pulso. Ambigua sobre 1 s. Entre dos PCs exige relojes sincronizados (NTP): el error entre relojes se suma |
 | speed ppm | Velocidad de reproducción medida en el tono. 1000 ppm = 1,7 centésimas de semitono |
 | drift ppm | Corrección que informa el núcleo |
+| jumps | Correcciones de nivel del buffer (`bufferJumps`). Lo normal: 0 o 1 al conectar y ninguna después |
 | gap err | Muestras entre pulsos menos un segundo |
 | breaks | Discontinuidades de la onda (clics, cortes) |
 | [probe late] | El PC atrasó a la sonda: ese segundo no es culpa del núcleo |

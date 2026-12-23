@@ -25,6 +25,7 @@ static const char* kHelp =
     "  --expect-drops     reconnection test: gaps are fine, but audio must come back\n"
     "  --max-latency MS   fail above this mean latency (default 0 = do not check)\n"
     "  --max-speed PPM    fail if the pitch is ever off by more than this (default 0 = do not check)\n"
+    "  --retarget MS      change the latency target live, 5 s after the warm-up: expects one jump\n"
     "  --csv FILE         one line per second\n"
     "  --wav FILE         record what was received (32-bit float)\n"
     "  --mock             mock backend; --self-test  generator + probe over the mock\n"
@@ -121,7 +122,7 @@ int main(int argc, char** argv) {
     installStopHandler();
     Args a(utf8Args(argc, argv),
            {"--source", "--channels", "--first", "--rate", "--block", "--ppm", "--target", "--seconds", "--warmup",
-            "--wait", "--max-latency", "--max-speed", "--csv", "--wav"},
+            "--wait", "--max-latency", "--max-speed", "--retarget", "--csv", "--wav"},
            {"--list", "--any", "--expect-drops", "--mock", "--verbose", "--self-test", "--loopback", "--help"});
     std::string want = a.str("--source", "");
     int channels = static_cast<int>(a.num("--channels", 0));
@@ -134,6 +135,7 @@ int main(int argc, char** argv) {
     const int warmup = static_cast<int>(a.num("--warmup", 3));
     const double wait = a.num("--wait", 15);
     const double maxLatency = a.num("--max-latency", 0);
+    const double retarget = a.num("--retarget", 0);
     const double maxSpeed = a.num("--max-speed", 0);
     const bool selfTest = a.has("--self-test"), loopback = a.has("--loopback");
     const bool any = a.has("--any"), expectDrops = a.has("--expect-drops");
@@ -170,7 +172,7 @@ int main(int argc, char** argv) {
     } join{genStop, gen};
     if (selfTest || loopback) {
         GeneratorConfig g;
-        g.name = "OMT probe loopback";
+        g.name = "OMT probe \xC3\xB1 loopback";  // an accent: names must survive the round trip
         g.channels = channels > 0 ? first + channels : 8;
         g.contributors = std::min(2, g.channels);
         g.rate = 48000;
@@ -219,7 +221,7 @@ int main(int argc, char** argv) {
     std::printf("source:  \"%s\"  %d ch  %.0f Hz\ndevice:  %d ch from ch %d, %.0f Hz, block %d (%.1f ms), %+.0f ppm, target %.0f ms\n",
                 source.c_str(), inSource, rx->sourceSampleRate(), channels, first + 1, rate, block,
                 1000.0 * block / rate, ppm, target);
-    std::printf("\n   s  state       latency  buffer  speed ppm  drift ppm  under  resync  gap err  breaks  silent  peak ch%d\n",
+    std::printf("\n   s  state       latency  buffer  speed ppm  drift ppm  under  resync  jumps  gap err  breaks  silent  peak ch%d\n",
                 first + 1);
 
     std::FILE* csv = nullptr;
@@ -229,7 +231,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "error: cannot write the CSV file\n");
             return 2;
         }
-        std::fprintf(csv, "second,state,latency_ms,buffer_ms,speed_ppm,drift_ppm,underruns,resyncs,pulse_gap_error,breaks,silent_blocks,peak\n");
+        std::fprintf(csv, "second,state,latency_ms,buffer_ms,speed_ppm,drift_ppm,underruns,resyncs,buffer_jumps,pulse_gap_error,breaks,silent_blocks,peak\n");
     }
     WavWriter wav;
     if (a.has("--wav") && !wav.open(a.str("--wav", ""), channels, static_cast<int>(rate))) {
@@ -278,9 +280,10 @@ int main(int argc, char** argv) {
     // Report.
     Stats latency, buffer, speed, late;
     std::vector<std::pair<double, double>> trend;
-    uint64_t under0 = 0, resync0 = 0, under = 0, resync = 0;
+    uint64_t under0 = 0, resync0 = 0, under = 0, resync = 0, jumps0 = 0, jumps = 0, lastJumps = 0;
+    double finalBuffer = 0, effectiveTarget = 0;
     int second = 0, measured = 0, breaks = 0, silent = 0, badGaps = 0, badMap = 0, reconnects = 0, missing = 0;
-    bool wasOut = false, lastGood = false;
+    bool jumpedBefore = false, wasOut = false, lastGood = false;
     std::vector<int> tones;
     std::vector<double> peak(static_cast<size_t>(channels), 0.0);
     while (!stopFlag() && (seconds <= 0 || measured < seconds)) {
@@ -305,30 +308,40 @@ int main(int argc, char** argv) {
             std::string flags = warm ? "  (warm-up)" : "";
             if (it.maxLateMs > 1000.0 * block / rate) flags += "  [probe late " + num(it.maxLateMs, "%.1f") + " ms]";
             const std::string sig = any ? "-" : std::to_string(r.breaks);
-            std::printf("%4d  %-10s  %7s  %6.1f  %9s  %+9.1f  %5llu  %6llu  %7s  %6s  %6d  %.3f%s\n", second,
+            std::printf("%4d  %-10s  %7s  %6.1f  %9s  %+9.1f  %5llu  %6llu  %5llu  %7s  %6s  %6d  %.3f%s\n", second,
                         omtaudio::toString(st.state), any ? "-" : num(r.latencyMs, "%.2f").c_str(), st.bufferedMs,
                         any ? "-" : num(r.speedPpm, "%+.1f").c_str(), st.driftPpm,
                         static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.resyncs),
-                        any ? "-" : num(r.pulseGapErr, "%+.2f").c_str(), sig.c_str(), r.silentBlocks, r.peak[0],
+                        static_cast<unsigned long long>(st.bufferJumps), any ? "-" : num(r.pulseGapErr, "%+.2f").c_str(), sig.c_str(), r.silentBlocks, r.peak[0],
                         flags.c_str());
             std::fflush(stdout);
             if (csv)
-                std::fprintf(csv, "%d,%s,%s,%.2f,%s,%.2f,%llu,%llu,%s,%d,%d,%.4f\n", second,
+                std::fprintf(csv, "%d,%s,%s,%.2f,%s,%.2f,%llu,%llu,%llu,%s,%d,%d,%.4f\n", second,
                              omtaudio::toString(st.state), any ? "" : num(r.latencyMs, "%.3f").c_str(), st.bufferedMs,
                              any ? "" : num(r.speedPpm, "%.2f").c_str(), st.driftPpm,
                              static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.resyncs),
-                             any ? "" : num(r.pulseGapErr, "%.3f").c_str(), r.breaks, r.silentBlocks, r.peak[0]);
+                             static_cast<unsigned long long>(st.bufferJumps), any ? "" : num(r.pulseGapErr, "%.3f").c_str(), r.breaks, r.silentBlocks, r.peak[0]);
             if (warm) {
                 under0 = st.underruns;
                 resync0 = st.resyncs;
+                jumps0 = lastJumps = st.bufferJumps;
                 continue;
             }
             ++measured;
             under = st.underruns - under0;
             resync = st.resyncs - resync0;
+            jumps = st.bufferJumps - jumps0;
+            // A jump discards or inserts audio on purpose: its marks are not faults.
+            // The analysis lags a few ms, so they may show up one second later.
+            const bool jumped = st.bufferJumps != lastJumps || jumpedBefore;
+            jumpedBefore = st.bufferJumps != lastJumps;
+            lastJumps = st.bufferJumps;
+            finalBuffer = st.bufferedMs;
+            effectiveTarget = st.effectiveTargetMs;
+            if (retarget > 0 && measured == 5) rx->setTargetLatencyMs(retarget);
+            if (!(retarget > 0 && jumped)) silent += r.silentBlocks;  // raising the target inserts silence
             buffer.add(st.bufferedMs);
             late.add(it.maxLateMs);
-            silent += r.silentBlocks;
             for (size_t c = 0; c < peak.size(); ++c) peak[c] = std::max(peak[c], r.peak[c]);
             const bool out = r.silentBlocks > 0 && r.peak[0] == 0.0;
             if (wasOut && !out) ++reconnects;
@@ -340,14 +353,15 @@ int main(int argc, char** argv) {
             latency.add(r.latencyMs);
             speed.add(r.speedPpm);
             if (!std::isnan(r.latencyMs)) trend.emplace_back(measured, r.latencyMs);
-            breaks += r.breaks;
+            if (!jumped) breaks += r.breaks;
             missing += r.pulses == 0;
             // Playing faster shortens the gap without losing audio: discount it.
             const double bySpeed = std::isnan(r.speedPpm) ? 0.0 : rate * r.speedPpm * 1e-6;
-            if (!std::isnan(r.pulseGapErr) && std::fabs(r.pulseGapErr + bySpeed) > rate * 0.002) ++badGaps;
+            if (!jumped && !std::isnan(r.pulseGapErr) && std::fabs(r.pulseGapErr + bySpeed) > rate * 0.002) ++badGaps;
             bool mapOk = true;
             for (size_t c = 0; c < r.tone.size(); ++c) mapOk = mapOk && r.tone[c] == first + static_cast<int>(c) + 1;
-            if (r.complete && !mapOk) ++badMap;
+            // A jump inside the analysis window can cancel a tone by phase.
+            if (r.complete && !mapOk && !jumped) ++badMap;
             if (r.complete || tones.empty()) tones = r.tone;
             lastGood = r.complete && mapOk;
         }
@@ -387,6 +401,8 @@ int main(int argc, char** argv) {
         for (double p : peak) std::printf(" %s", p > 0 ? num(20 * std::log10(p), "%.1f").c_str() : "-inf");
         std::printf(" dBFS\n");
     }
+    std::printf("buffer jumps      %llu during the warm-up, %llu after it   (target in use %.1f ms)\n",
+                static_cast<unsigned long long>(jumps0), static_cast<unsigned long long>(jumps), effectiveTarget);
     std::printf("underruns %llu   resyncs %llu   silent blocks %d   reconnections %d   probe lateness max %s ms\n",
                 static_cast<unsigned long long>(under), static_cast<unsigned long long>(resync), silent, reconnects,
                 num(late.n ? late.hi : NAN, "%.1f").c_str());
@@ -399,6 +415,11 @@ int main(int argc, char** argv) {
     } else {
         if (under) fails.push_back("underruns");
         if (resync) fails.push_back("resyncs");
+        const uint64_t expected = retarget > 0 ? 1 : 0;
+        if (jumps != expected)
+            fails.push_back(std::to_string(jumps) + " buffer jumps, expected " + std::to_string(expected));
+        if (retarget > 0 && std::fabs(finalBuffer - effectiveTarget) > 8)
+            fails.push_back("the buffer did not move to the new target");
         if (any) {
             double top = 0;
             for (double p : peak) top = std::max(top, p);

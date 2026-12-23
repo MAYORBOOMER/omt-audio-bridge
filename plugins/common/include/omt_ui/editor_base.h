@@ -31,7 +31,7 @@ class BackgroundView;
 
 // ----- grid of the window (see the designs in "INTERFAZ VISUAL")
 constexpr int kWidth = 760;
-constexpr int kHeight = 648;
+constexpr int kHeight = 688;
 constexpr double kX0 = 40, kFieldX = 130, kX1 = kWidth - 40;
 
 enum class Role { Label, Text, Dim, Title, Status, Notice };

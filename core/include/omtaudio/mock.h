@@ -25,6 +25,11 @@ void setClockSkewPpm(double ppm);
 /// Samples per frame produced by test sources (default 1024).
 void setTestFrameSize(int samples);
 
+/// The next `times` connections to a SenderHandle source reach the source `to`
+/// instead ("MOCK (<name>)"), as happens with a stale OMT announcement. With an
+/// empty `to` they reach nobody and stay silent.
+void misrouteReceivers(const std::string& to, int times);
+
 /// Names of the built-in test sources.
 std::vector<std::string> testSources();
 

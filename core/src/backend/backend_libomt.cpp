@@ -9,6 +9,8 @@
 //  - Same code on macOS (dlopen of libomt.dylib inside the bundle).
 // libomt is never unloaded (it is a .NET NativeAOT library).
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <type_traits>
@@ -28,6 +30,7 @@ struct OmtApi {
     decltype(&omt_receive_destroy) receive_destroy = nullptr;
     decltype(&omt_receive) receive = nullptr;
     decltype(&omt_receive_getaudiostatistics) receive_getaudiostatistics = nullptr;
+    decltype(&omt_receive_getsenderinformation) receive_getsenderinformation = nullptr;  // optional
     decltype(&omt_send_create) send_create = nullptr;
     decltype(&omt_send_destroy) send_destroy = nullptr;
     decltype(&omt_send) send = nullptr;
@@ -49,6 +52,8 @@ struct OmtApi {
         get(receive_destroy, "omt_receive_destroy");
         get(receive, "omt_receive");
         get(receive_getaudiostatistics, "omt_receive_getaudiostatistics");
+        receive_getsenderinformation = reinterpret_cast<decltype(receive_getsenderinformation)>(
+            platform::findSymbol(lib, "omt_receive_getsenderinformation"));
         get(send_create, "omt_send_create");
         get(send_destroy, "omt_send_destroy");
         get(send, "omt_send");
@@ -59,9 +64,39 @@ struct OmtApi {
     }
 };
 
+// ---- identity of a source ---------------------------------------------------
+// OMT connects by name -> port and never checks who answers. Right after a
+// program is reopened Windows may still announce its old ports, and those may
+// now belong to another of its sources: the receiver would stay connected to
+// the wrong one. Our senders therefore add a hash of their full name to the
+// version text of the sender information (OMT transmits no other free field).
+constexpr char kSourceTag[] = "; source=";
+
+std::string sourceTag(const std::string& fullName) {
+    uint64_t h = 14695981039346656037ull;  // FNV-1a: plain ASCII, whatever the name contains
+    for (unsigned char c : fullName) h = (h ^ c) * 1099511628211ull;
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+    return kSourceTag + std::string(hex);
+}
+
 class LibOmtReceive final : public IReceiveConn {
 public:
-    LibOmtReceive(const OmtApi& api, omt_receive_t* inst) : api_(api), inst_(inst) {}
+    LibOmtReceive(const OmtApi& api, omt_receive_t* inst, const std::string& address)
+        : api_(api), inst_(inst), checkable_(api.receive_getsenderinformation && address.rfind("omt://", 0) != 0),
+          tag_(sourceTag(address)) {}
+
+    PeerIdentity identity() override {
+        if (!checkable_) return PeerIdentity::Ok;
+        OMTSenderInfo info{};
+        api_.receive_getsenderinformation(inst_, &info);
+        info.ProductName[OMT_MAX_STRING_LENGTH - 1] = info.Version[OMT_MAX_STRING_LENGTH - 1] = '\0';
+        if (!info.ProductName[0] && !info.Version[0]) return PeerIdentity::Pending;
+        const std::string version = info.Version;
+        const size_t at = version.find(kSourceTag);
+        return at == std::string::npos || version.compare(at, std::string::npos, tag_) == 0 ? PeerIdentity::Ok
+                                                                                            : PeerIdentity::Wrong;
+    }
     ~LibOmtReceive() override { api_.receive_destroy(inst_); }
 
     bool receiveAudio(AudioFrameView& out, int timeoutMs) override {
@@ -88,6 +123,8 @@ public:
 private:
     const OmtApi& api_;
     omt_receive_t* inst_;
+    const bool checkable_;
+    const std::string tag_;
 };
 
 void copyStr(char* dst, const char* src) {
@@ -102,7 +139,8 @@ public:
         OMTSenderInfo info{};
         copyStr(info.ProductName, "OMT Audio Bridge");
         copyStr(info.Manufacturer, "OMT Audio Bridge contributors");
-        copyStr(info.Version, OMTAUDIO_VERSION_STRING);
+        const std::string name = address();
+        copyStr(info.Version, (OMTAUDIO_VERSION_STRING + (name.empty() ? std::string() : sourceTag(name))).c_str());
         api_.send_setsenderinformation(inst_, &info);
     }
     ~LibOmtSend() override { api_.send_destroy(inst_); }
@@ -194,7 +232,7 @@ public:
             logLine("omt_receive_create failed for " + address);
             return nullptr;
         }
-        return std::make_unique<LibOmtReceive>(api_, r);
+        return std::make_unique<LibOmtReceive>(api_, r, address);
     }
 
     std::unique_ptr<ISendConn> openSender(const std::string& name) override {
@@ -206,6 +244,7 @@ public:
         }
         return std::make_unique<LibOmtSend>(api_, s);
     }
+    int announceDelayMs() const override { return 700; }
 
 private:
     OmtApi api_;

@@ -14,6 +14,12 @@
 #include "omt_ui/widgets.h"
 #include "vstgui/lib/platform/iplatformfont.h"
 
+#ifdef _WIN32
+// VSTGUI's image code needs COM, as a DAW's main thread has. Declared by hand
+// to keep the macros of windows.h out of this file.
+extern "C" __declspec(dllimport) long __stdcall CoInitializeEx(void*, unsigned long);
+#endif
+
 void* moduleHandle = nullptr;
 extern bool InitModule();
 extern bool DeinitModule();
@@ -66,6 +72,9 @@ int main(int argc, char** argv) {
     fs::remove_all(base);
     fs::create_directories(base);
     setFolder(base.string());
+#ifdef _WIN32
+    CoInitializeEx(nullptr, 2 /* COINIT_APARTMENTTHREADED */);
+#endif
     InitModule();
 
     std::printf("Translations:\n");
@@ -167,8 +176,8 @@ int main(int argc, char** argv) {
         auto menu = makeOwned<ThemedMenu>(CRect(10, 10, 110, 38), &l, 2, &theme);
         check(menu->hitTest(CPoint(104, 24)) && menu->getMouseEnabled(), "menu: the arrow is inside the click area");
         auto badge = authorBadge();
-        check(badge && badge->getWidth() == 46 && badge->getHeight() == 46 && badge->getBestPlatformBitmapForScaleFactor(2)->getSize().x == 92,
-              "author's badge: 46 px, with images for HiDPI");
+        check(badge && badge->getWidth() == 84 && badge->getHeight() == 84 && badge->getBestPlatformBitmapForScaleFactor(2)->getSize().x == 168,
+              "author's badge: 84 px, with images for HiDPI");
     }
 
     DeinitModule();

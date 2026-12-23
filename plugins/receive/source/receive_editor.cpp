@@ -220,7 +220,7 @@ void ReceiveEditor::updateStatusAndNotice() {
     }
     if (s.valid) {
         if (!l3.empty()) l3 += kDot;
-        l3 += s.backend.empty() ? std::string(tr(Str::backend_unknown)) : s.backend;
+        l3 += s.backend.empty() ? std::string(tr(Str::backend_unknown)) : s.backend.substr(0, s.backend.find(" ("));  // without the path of the library
         if (!s.backendOk) notice = s.backendError.empty() ? std::string(tr(Str::libomt_missing)) : tr(Str::libomt_missing_why, {s.backendError});
         if (s.offline) notice = tr(Str::rx_warn_offline);
     }

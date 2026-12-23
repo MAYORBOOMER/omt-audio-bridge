@@ -820,6 +820,54 @@ static void testSampleRateConversionReceive() {
     testMockReceive(44100, "MOCK (Tone 2ch 96k)", 2, 2.5);
 }
 
+// A program is reopened and OMT still announces its old ports: the receiver
+// reaches another source with audio, or nobody. It must never deliver the
+// other source's audio and must find the right one by itself.
+static void testStalePort(bool otherAnswers) {
+    std::printf("[stale port: %s]\n", otherAnswers ? "another source with audio answers twice" : "nobody answers the first time");
+    const double host = 48000;
+    const int block = 256;
+    auto good = SenderHandle::acquire("Right", 1), other = SenderHandle::acquire("Other", 1);
+    good->prepare(host, block);
+    other->prepare(host, block);
+    runRealtime(host, block, 0.2, [&](int) {});
+    mock::misrouteReceivers(otherAnswers ? "MOCK (Other)" : "", otherAnswers ? 2 : 1);
+    auto rcv = ReceiverHandle::acquire("MOCK (Right)");
+    rcv->prepare(host, block);
+    std::vector<float> a(block), b(block), out(block), rec;
+    int64_t n = 0;
+    double firstAudio = -1;
+    runRealtime(host, block, otherAnswers ? 3.0 : 5.5, [&](int) {
+        for (int i = 0; i < block; ++i) {
+            a[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * double(n + i) / host));
+            b[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 1000.0 * double(n + i) / host));
+        }
+        const float *pa[1] = {a.data()}, *pb[1] = {b.data()};
+        good->write(0, 1, pa, block, host);
+        other->write(0, 1, pb, block, host);
+        float* o[1] = {out.data()};
+        rcv->read(0, 1, o, block, host);
+        n += block;
+        if (firstAudio < 0 && rms(out) > 0.01) firstAudio = double(n) / host;
+        rec.insert(rec.end(), out.begin(), out.end());
+    });
+    mock::misrouteReceivers("", 0);
+    // Amount of the other source's tone in everything received.
+    double re = 0, im = 0;
+    for (size_t i = 0; i < rec.size(); ++i) {
+        re += rec[i] * std::cos(2 * kPi * 1000.0 * double(i) / host);
+        im += rec[i] * std::sin(2 * kPi * 1000.0 * double(i) / host);
+    }
+    const double wrong = 2 * std::sqrt(re * re + im * im) / double(rec.size());
+    const std::vector<float> tail(rec.end() - 24000, rec.end());
+    std::printf("  audio after %.2f s, %.2f Hz rms %.3f, other source %.5f, %s\n", firstAudio, estimateFreq(tail, host),
+                rms(tail), wrong, toString(rcv->status().state));
+    CHECK(rcv->status().state == ConnectionState::Connected && std::abs(estimateFreq(tail, host) - 440.0) < 2.0 && rms(tail) > 0.15,
+          "right source not received");
+    CHECK(wrong < 0.002, "audio of another source delivered (%.5f)", wrong);
+    CHECK(firstAudio > 0 && firstAudio < (otherAnswers ? 1.5 : 4.0), "too slow: %.2f s", firstAudio);
+}
+
 int main(int argc, char** argv) {
     const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
     setBackend(BackendKind::Mock);
@@ -855,6 +903,8 @@ int main(int argc, char** argv) {
     testReaderStall(false);
     testEffectiveTarget();
     testLiveTarget();
+    testStalePort(true);
+    testStalePort(false);
 
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

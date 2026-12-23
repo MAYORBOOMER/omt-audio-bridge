@@ -21,8 +21,10 @@ function Test([string]$Name, [int]$Code) {
 }
 
 # 1. Sender and receiver in one process, over libomt and TCP loopback.
-Test 'libomt loopback, one process, 8 ch from 2 senders' (Run $probe @('--loopback', '--seconds', $secs, '--csv', (Join-Path $LogDir 'loopback.csv')))
-Test 'source closed and reopened, one process' (Run $probe @('--loopback', '--expect-drops', '--seconds', '13'))
+Test 'libomt loopback, one process, 8 ch from 2 senders' (Run $probe @('--loopback', '--verbose', '--seconds', $secs, '--max-speed', '300', '--csv', (Join-Path $LogDir 'loopback.csv')))
+Test 'source closed and reopened, one process' (Run $probe @('--loopback', '--verbose', '--expect-drops', '--seconds', '13', '--max-speed', '300'))
+Test 'latency target changed live, 40 to 100 ms: one jump' (Run $probe @('--loopback', '--verbose', '--retarget', '100', '--seconds', '15', '--max-speed', '300'))
+Test 'latency target changed live, 100 to 40 ms: one jump' (Run $probe @('--loopback', '--verbose', '--target', '100', '--retarget', '40', '--seconds', '15', '--max-speed', '300'))
 
 # 2. Two processes: source rate, device rate, channels, block, clock errors (ppm).
 $cases = @(
@@ -46,7 +48,7 @@ foreach ($c in $cases) {
     $g = Start-Process -FilePath $gen -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "gen$n.log") `
         -ArgumentList "--name $name --channels $($c[2]) --rate $($c[0]) --block $($c[3]) --ppm $($c[4]) --verbose"
     try {
-        Test $title (Run $probe @('--source', "($name)", '--rate', $c[1], '--block', $c[3], '--ppm', $c[5], '--seconds', $secs, '--csv', (Join-Path $LogDir "case$n.csv")))
+        Test $title (Run $probe @('--source', "($name)", '--verbose', '--rate', $c[1], '--block', $c[3], '--ppm', $c[5], '--max-speed', $(if ($c[4] -eq '0') { '300' } else { '500' }), '--seconds', $secs, '--csv', (Join-Path $LogDir "case$n.csv")))
     } finally {
         if (-not $g.HasExited) { $g.Kill(); $g.WaitForExit() }
         Say ('generator: ' + (Get-Content -LiteralPath (Join-Path $LogDir "gen$n.log") -Tail 1))

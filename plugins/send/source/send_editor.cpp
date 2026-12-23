@@ -173,7 +173,7 @@ void SendEditor::updateStatusAndNotice() {
     }
     if (s.valid) {
         if (!l3.empty()) l3 += kDot;
-        l3 += s.backend.empty() ? std::string(tr(Str::backend_unknown)) : s.backend;
+        l3 += s.backend.empty() ? std::string(tr(Str::backend_unknown)) : s.backend.substr(0, s.backend.find(" ("));  // without the path of the library
         // Least to most important; the last one wins.
         if (s.hasRoute && !s.running) notice = tr(Str::tx_warn_not_processing);
         if (cut) notice = tr(Str::tx_warn_cut, {std::to_string(s.count), std::to_string(kMaxCh)});

@@ -18,6 +18,12 @@
 #include "vstgui/lib/coffscreencontext.h"
 #include "vstgui/lib/platform/platformfactory.h"
 
+#ifdef _WIN32
+// VSTGUI's image code needs COM, as a DAW's main thread has. Declared by hand
+// to keep the macros of windows.h out of this file.
+extern "C" __declspec(dllimport) long __stdcall CoInitializeEx(void*, unsigned long);
+#endif
+
 void* moduleHandle = nullptr;  // used by the SDK's module init (no real module here)
 extern bool InitModule();
 extern bool DeinitModule();
@@ -120,6 +126,9 @@ bool snapshot(const Scene& s, const std::string& path, int theme, const char* la
 
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
+#ifdef _WIN32
+    CoInitializeEx(nullptr, 2 /* COINIT_APARTMENTTHREADED */);
+#endif
     InitModule();
     const Scene scenes[] = {
         {"omt_send_track", false, "", "", "Voz", "Voz", "ESTUDIO-PC (Voz)", 2, 2, 0, 2, 2, 1, false, false},

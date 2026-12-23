@@ -4,4 +4,4 @@
 
 El código es MIT; el nombre y el logo Mayor Boomer **no** se licencian para versiones de terceros.
 
-The three sizes (46, 92 and 184 px) are the badge of `INTERFAZ VISUAL/MayorBoomerLogo.png`, cropped to its circle.
+The three sizes (84, 168 and 336 px) are the badge of `INTERFAZ VISUAL/MayorBoomerLogo.png`, cropped to its circle.

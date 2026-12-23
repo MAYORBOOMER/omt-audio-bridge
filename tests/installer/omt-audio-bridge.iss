@@ -11,7 +11,7 @@
 AppId={{6B0E5B0C-6A53-4B8B-9C5E-0C9A3D4E7F21}
 AppName=OMT Audio Bridge
 AppVersion={#AppVersion}
-AppPublisher=OMT Audio Bridge contributors
+AppPublisher=MAYORBOOMER
 DefaultDirName={commonpf64}\OMT Audio Bridge
 DisableDirPage=yes
 DisableProgramGroupPage=yes

@@ -120,7 +120,7 @@ public:
     LibOmtSend(const OmtApi& api, omt_send_t* inst) : api_(api), inst_(inst) {
         OMTSenderInfo info{};
         copyStr(info.ProductName, "OMT Audio Bridge");
-        copyStr(info.Manufacturer, "OMT Audio Bridge contributors");
+        copyStr(info.Manufacturer, "MAYORBOOMER");
         const std::string name = address();
         copyStr(info.Version, (OMTAUDIO_VERSION_STRING + sourceIdentityTags(name)).c_str());
         api_.send_setsenderinformation(inst_, &info);

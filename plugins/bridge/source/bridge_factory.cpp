@@ -16,8 +16,8 @@
 // plugins by vendor and use it for preset folders: never change after release.
 // Straight ASCII apostrophe on purpose.
 #define OMTAUDIO_VENDOR "Mayor Boomer's Plugins"
-#define OMTAUDIO_URL "https://github.com/"
-#define OMTAUDIO_EMAIL "mailto:"
+#define OMTAUDIO_URL "https://github.com/MAYORBOOMER/omt-audio-bridge"
+#define OMTAUDIO_EMAIL "mailto:mayorboomer@gmail.com"
 
 BEGIN_FACTORY(OMTAUDIO_VENDOR, OMTAUDIO_URL, OMTAUDIO_EMAIL, PFactoryInfo::kUnicode)
 

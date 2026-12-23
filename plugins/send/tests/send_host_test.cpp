@@ -486,6 +486,15 @@ int main(int argc, char** argv) {
         a.poll();
         CHECK(a.relay.ints["offline"] == 1 && a.relay.ints["frames"] == settled && settled >= before, "sending paused, status reports it");
         CHECK(a.proc->getTailSamples() == kNoTail, "no infinite tail offline");
+
+        // Prefetch (tracks processed ahead of time, REAPER's anticipative FX) is not offline.
+        a.stop();
+        a.mode = kPrefetch;
+        a.start();
+        realtime(0.6, [&](int) { a.process(kBlock, sines(300, 100)); });
+        a.poll();
+        CHECK(a.relay.ints["offline"] == 0 && a.relay.ints["frames"] > settled + 30, "prefetch: keeps sending (%lld frames), no offline warning",
+              (long long)(a.relay.ints["frames"] - settled));
     }
 
     // ----------------------------------------------------------------- names

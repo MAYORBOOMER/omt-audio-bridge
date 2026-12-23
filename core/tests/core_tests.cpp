@@ -53,6 +53,28 @@ static double estimateFreq(const std::vector<float>& x, double rate) {
     return n ? rate / (sum / n) : 0.0;
 }
 
+
+// Frequency from rising zero crossings, ignoring +-150 samples around the sync
+// clicks (|x| > 0.5) whose resampled ringing shifts nearby crossings.
+static double estimateFreqClean(const std::vector<float>& x, double rate) {
+    std::vector<char> bad(x.size(), 0);
+    for (size_t i = 0; i < x.size(); ++i)
+        if (std::abs(x[i]) > 0.5f)
+            for (size_t j = (i > 150 ? i - 150 : 0); j < std::min(x.size(), i + 150); ++j) bad[j] = 1;
+    double sum = 0;
+    int n = 0;
+    double prev = -1;
+    for (size_t i = 1; i < x.size(); ++i) {
+        if (bad[i] || bad[i - 1]) { prev = -1; continue; }
+        if (x[i - 1] < 0 && x[i] >= 0) {
+            const double t = (i - 1) + (-x[i - 1]) / (x[i] - x[i - 1]);
+            if (prev >= 0) { sum += t - prev; ++n; }
+            prev = t;
+        }
+    }
+    return n ? rate / (sum / n) : 0.0;
+}
+
 static double rms(const std::vector<float>& x, size_t from = 0) {
     double s = 0;
     for (size_t i = from; i < x.size(); ++i) s += double(x[i]) * x[i];
@@ -238,6 +260,8 @@ static void testDrift(double skewPpm, double seconds) {
               std::abs(st.driftPpm) < 1.5 * std::abs(skewPpm),
           "drift estimate %.1f for skew %.0f", st.driftPpm, skewPpm);
     CHECK(st.underruns <= 1, "underruns %llu", (unsigned long long)st.underruns);
+    CHECK(std::abs(st.playbackSpeed - (1.0 + st.driftPpm * 1e-6)) < 1e-12, "playbackSpeed field");
+    CHECK(st.clockDriftPpm * skewPpm > 0, "clockDriftPpm %.1f has the wrong sign", st.clockDriftPpm);
     mock::setClockSkewPpm(0);
 }
 
@@ -597,6 +621,199 @@ static void testHostTimeSender() {
     }
 }
 
+// ------------------------------------------------------- round 3: level ---
+// Largest |x[i] - x[i-1]| away from the sync clicks (|x| > 0.5 marks a click).
+static double maxStep(const std::vector<float>& x, size_t from) {
+    double m = 0;
+    for (size_t i = std::max<size_t>(from, 1); i < x.size(); ++i) {
+        bool nearClick = false;
+        for (size_t j = (i > 80 ? i - 80 : 0); j < std::min(x.size(), i + 80) && !nearClick; ++j)
+            if (std::abs(x[j]) > 0.5f) nearClick = true;
+        if (!nearClick) m = std::max(m, std::abs(double(x[i]) - x[i - 1]));
+    }
+    return m;
+}
+
+// Chat 3's case: sender and receiver on one thread (blocks of 512), the whole
+// thread stalls `pauseMs` 0.2 s after connecting; the backlog then arrives in a
+// burst. Before round 3 the receiver drained the excess by playing up to
+// +5000 ppm for 5-20 s. Now: one discard, pitch within +-300 ppm.
+static void testPauseAfterConnect(int pauseMs) {
+    std::printf("[stall %d ms 0.2 s after connecting, sender + receiver on one thread, block 512]\n", pauseMs);
+    const double rate = 48000;
+    const int block = 512;
+    const std::string name = "Pause" + std::to_string(pauseMs);
+    auto tx = SenderHandle::acquire(name, 2);
+    tx->prepare(rate, block);
+    auto rx = ReceiverHandle::acquire("MOCK (" + name + ")");
+    rx->prepare(rate, block);
+    std::vector<float> s0(block), s1(block), o0(block), o1(block), rec;
+    int64_t n = 0;
+    double worstPpm = 0;
+    const auto t0 = Clock::now();
+    bool paused = false;
+    runRealtime(rate, block, 4.0, [&](int bi) {
+        if (!paused && rx->status().state == ConnectionState::Connected &&
+            Clock::now() - t0 > std::chrono::milliseconds(200)) {
+            paused = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(pauseMs));
+        }
+        for (int i = 0; i < block; ++i) {
+            s0[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 300.0 * double(n + i) / rate));
+            s1[i] = s0[i];
+        }
+        n += block;
+        const float* src[2] = {s0.data(), s1.data()};
+        tx->write(0, 2, src, block, rate);
+        float* dst[2] = {o0.data(), o1.data()};
+        rx->read(0, 2, dst, block, rate);
+        rec.insert(rec.end(), o0.begin(), o0.end());
+        if (bi * block > 1.5 * rate) worstPpm = std::max(worstPpm, std::abs(rx->status().driftPpm));
+    });
+    const auto st = rx->status();
+    std::vector<float> tail(rec.end() - static_cast<long>(1.5 * rate), rec.end());
+    const double f = estimateFreq(tail, rate);
+    const double ppmMeasured = (f / 300.0 - 1.0) * 1e6;
+    std::printf("  buffered %.1f ms (effective target %.1f), worst correction after 1.5 s %.0f ppm, tone %+.0f ppm, jumps %llu, resyncs %llu, underruns %llu\n",
+                st.bufferedMs, st.effectiveTargetMs, worstPpm, ppmMeasured, (unsigned long long)st.bufferJumps,
+                (unsigned long long)st.resyncs, (unsigned long long)st.underruns);
+    CHECK(worstPpm <= 300, "correction %.0f ppm after settling", worstPpm);
+    CHECK(std::abs(ppmMeasured) <= 300, "tone off by %.0f ppm", ppmMeasured);
+    CHECK(std::abs(st.bufferedMs - st.effectiveTargetMs) < 8, "buffer %.1f ms far from target %.1f", st.bufferedMs,
+          st.effectiveTargetMs);
+    CHECK(std::abs(st.playbackSpeed - (1.0 + st.driftPpm * 1e-6)) < 1e-12, "playbackSpeed field");
+}
+
+// DAW stall while reading the mock tone source: once while settling, once later
+// (the "gross excess" path). catchUp = the host calls the missed blocks right
+// after the stall (no net excess); otherwise the missed time is simply lost, as
+// with an audio device callback that came late (100 ms of excess remain).
+static void testReaderStall(bool catchUp) {
+    std::printf("[reader stalls 100 ms at 0.2 s and at 2.5 s, tone source, block 512, %s]\n",
+                catchUp ? "missed blocks caught up" : "missed time lost");
+    const double rate = 48000;
+    const int block = 512;
+    auto rx = ReceiverHandle::acquire("MOCK (Tone 2ch 48k)");
+    rx->prepare(rate, block);
+    std::vector<float> o0(block), o1(block), rec;
+    double worstPpm = 0;
+    uint64_t jumpsBefore2 = 0;
+    auto start = Clock::now();
+    const auto t0 = start;
+    bool p1 = false, p2 = false;
+    const int blocks = static_cast<int>(5.0 * rate / block);
+    for (int bi = 0, sched = 0; bi < blocks; ++bi, ++sched) {
+        std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(
+                                                  std::chrono::duration<double>(sched * block / rate)));
+        const auto el = Clock::now() - t0;
+        auto stall = [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!catchUp) start += std::chrono::milliseconds(100);
+        };
+        if (!p1 && el > std::chrono::milliseconds(200)) { p1 = true; stall(); }
+        if (!p2 && el > std::chrono::milliseconds(2500)) {
+            p2 = true;
+            jumpsBefore2 = rx->status().bufferJumps;
+            stall();
+        }
+        float* dst[2] = {o0.data(), o1.data()};
+        rx->read(0, 2, dst, block, rate);
+        rec.insert(rec.end(), o0.begin(), o0.end());
+        if (bi * block > 1.5 * rate) worstPpm = std::max(worstPpm, std::abs(rx->status().driftPpm));
+    }
+    const auto st = rx->status();
+    std::vector<float> tail(rec.end() - static_cast<long>(1.5 * rate), rec.end());
+    const double ppmMeasured = (estimateFreqClean(tail, rate) / 220.0 - 1.0) * 1e6;
+    std::printf("  buffered %.1f ms, worst correction %.0f ppm, tone %+.0f ppm, jumps %llu (after 2nd stall +%llu), underruns %llu\n",
+                st.bufferedMs, worstPpm, ppmMeasured, (unsigned long long)st.bufferJumps,
+                (unsigned long long)(st.bufferJumps - jumpsBefore2), (unsigned long long)st.underruns);
+    CHECK(worstPpm <= 300, "correction %.0f ppm", worstPpm);
+    CHECK(std::abs(ppmMeasured) <= 300, "tone off by %.0f ppm", ppmMeasured);
+    if (!catchUp) CHECK(st.bufferJumps > jumpsBefore2, "excess after the late stall was not discarded");
+    CHECK(std::abs(st.bufferedMs - st.effectiveTargetMs) < 8, "buffer %.1f ms", st.bufferedMs);
+}
+
+static void testEffectiveTarget() {
+    std::printf("[effective target: block 2048 at 48 kHz, requested 40 ms]\n");
+    const double rate = 48000;
+    const int block = 2048;
+    auto rx = ReceiverHandle::acquire("MOCK (Tone 2ch 48k)");
+    rx->setTargetLatencyMs(40);
+    rx->prepare(rate, block);
+    std::vector<float> o0(block), o1(block);
+    uint64_t under0 = 0;
+    runRealtime(rate, block, 4.0, [&](int bi) {
+        float* dst[2] = {o0.data(), o1.data()};
+        rx->read(0, 2, dst, block, rate);
+        if (bi * block < 1.5 * rate) under0 = rx->status().underruns;
+    });
+    const auto st = rx->status();
+    const double expect = 1000.0 * block / rate + 15.0;
+    std::printf("  requested %.0f ms, effective %.2f ms (expected %.2f), buffered %.1f ms, underruns after start %llu\n",
+                st.targetLatencyMs, st.effectiveTargetMs, expect, st.bufferedMs,
+                (unsigned long long)(st.underruns - under0));
+    CHECK(std::abs(st.effectiveTargetMs - expect) < 0.01, "effectiveTargetMs %.2f", st.effectiveTargetMs);
+    CHECK(st.targetLatencyMs == 40, "requested value must still be reported");
+    CHECK(st.underruns == under0, "underruns");
+    // Small blocks: the requested value wins.
+    auto rx2 = ReceiverHandle::acquire("MOCK (Tone 2ch 44.1k)");
+    rx2->setTargetLatencyMs(40);
+    rx2->prepare(rate, 128);
+    std::vector<float> a(128), b(128);
+    runRealtime(rate, 128, 0.8, [&](int) { float* d[2] = {a.data(), b.data()}; rx2->read(0, 2, d, 128, rate); });
+    CHECK(std::abs(rx2->status().effectiveTargetMs - 40.0) < 0.01, "small block: effective %.2f",
+          rx2->status().effectiveTargetMs);
+}
+
+static void testLiveTarget() {
+    std::printf("[live target: 40 -> 100 ms, drag 90..30 every 50 ms, then 10 ms (below the minimum)]\n");
+    const double rate = 48000;
+    const int block = 256;
+    auto rx = ReceiverHandle::acquire("MOCK (Tone 8ch 48k)");
+    rx->prepare(rate, block);
+    std::vector<float> o(block), rec;
+    double worstPpm = 0;
+    struct Probe { double at; double ms; };
+    std::vector<std::pair<double, ReceiverStatus>> snaps;
+    const Probe plan[] = {{2.0, 100}, {3.2, 90}, {3.25, 80}, {3.3, 70}, {3.35, 60}, {3.4, 50}, {3.45, 40}, {3.5, 30}, {4.6, 10}};
+    size_t next = 0;
+    std::vector<double> snapAt = {1.9, 3.15, 4.5, 5.7};
+    size_t nextSnap = 0;
+    uint64_t under0 = 0;
+    runRealtime(rate, block, 5.8, [&](int bi) {
+        const double t = double(bi) * block / rate;
+        while (next < std::size(plan) && t >= plan[next].at) rx->setTargetLatencyMs(plan[next++].ms);
+        float* d[1] = {o.data()};
+        rx->read(1, 1, d, block, rate);  // channel 2: 440 Hz
+        rec.insert(rec.end(), o.begin(), o.end());
+        if (t > 1.5) worstPpm = std::max(worstPpm, std::abs(rx->status().driftPpm));
+        if (t < 1.5) under0 = rx->status().underruns;
+        if (nextSnap < snapAt.size() && t >= snapAt[nextSnap]) snaps.emplace_back(snapAt[nextSnap++], rx->status());
+    });
+    for (auto& [t, st] : snaps)
+        std::printf("  t=%.2f s  target %.0f  effective %.2f  buffered %.1f  jumps %llu\n", t, st.targetLatencyMs,
+                    st.effectiveTargetMs, st.bufferedMs, (unsigned long long)st.bufferJumps);
+    const double step = maxStep(rec, static_cast<size_t>(1.6 * rate));
+    std::printf("  worst correction %.0f ppm, largest sample step %.4f (440 Hz at 0.25 alone: %.4f), underruns after start %llu\n",
+                worstPpm, step, 0.25 * 2 * kPi * 440 / rate, (unsigned long long)(rx->status().underruns - under0));
+    CHECK(snaps.size() == 4, "snapshots");
+    if (snaps.size() == 4) {
+        const uint64_t j0 = snaps[0].second.bufferJumps;
+        CHECK(std::abs(snaps[1].second.bufferedMs - 100) < 6, "did not move to 100 ms (%.1f)", snaps[1].second.bufferedMs);
+        CHECK(snaps[1].second.bufferJumps == j0 + 1, "40->100: %llu jumps", (unsigned long long)(snaps[1].second.bufferJumps - j0));
+        CHECK(std::abs(snaps[2].second.bufferedMs - 30) < 6, "did not move to 30 ms (%.1f)", snaps[2].second.bufferedMs);
+        CHECK(snaps[2].second.bufferJumps == j0 + 2, "dragging made %llu jumps instead of 1",
+              (unsigned long long)(snaps[2].second.bufferJumps - snaps[1].second.bufferJumps));
+        const double minMs = 1000.0 * block / rate + 15.0;
+        CHECK(std::abs(snaps[3].second.effectiveTargetMs - minMs) < 0.01, "effective %.2f, expected %.2f",
+              snaps[3].second.effectiveTargetMs, minMs);
+        CHECK(std::abs(snaps[3].second.bufferedMs - minMs) < 6, "did not move to the minimum (%.1f)", snaps[3].second.bufferedMs);
+    }
+    CHECK(worstPpm <= 300, "target changes bent the pitch: %.0f ppm", worstPpm);
+    CHECK(step < 0.05, "audible step %.3f at a jump (crossfade missing?)", step);
+    CHECK(rx->status().underruns == under0, "underruns");
+}
+
 static void testSampleRateConversionReceive() {
     // 44.1k source into a 48k host, and 96k source into a 44.1k host.
     testMockReceive(48000, "MOCK (Tone 2ch 44.1k)", 2, 2.5);
@@ -631,6 +848,13 @@ int main(int argc, char** argv) {
     testHostTimeSeekLoop();
     testHostTimeTransportStop();
     testHostTimeSender();
+    testPauseAfterConnect(30);
+    testPauseAfterConnect(60);
+    testPauseAfterConnect(100);
+    testReaderStall(true);
+    testReaderStall(false);
+    testEffectiveTarget();
+    testLiveTarget();
 
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

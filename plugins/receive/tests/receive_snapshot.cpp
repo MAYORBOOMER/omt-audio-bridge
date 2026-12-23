@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Renders the OMT Receive editors offscreen to PNG files (no host window), with
-// a simulated status, for documentation and visual checks.
+// a simulated status, for documentation and visual checks, in both themes and
+// languages. Fails if a text does not fit in its place.
 //   receive_snapshot <output-folder>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +28,10 @@ using namespace omtreceive;
 
 namespace {
 
-void fakeStatus(ReceiveController* c, bool offline, int meterCount, int active) {
+enum class Scene { Normal, Offline, Prefetch, StereoMix };
+
+void fakeStatus(ReceiveController* c, Scene scene, int meterCount, int active) {
+    const bool offline = scene == Scene::Offline;
     auto* msg = new HostMessage;
     msg->setMessageID(kMsgStatus);
     IAttributeList* a = msg->getAttributes();
@@ -49,16 +53,20 @@ void fakeStatus(ReceiveController* c, bool offline, int meterCount, int active) 
     a->setString("backend", reinterpret_cast<const TChar*>(u"mock (in-process test sources)"));
     a->setString("backendErr", reinterpret_cast<const TChar*>(u""));
     a->setInt("offline", offline ? 1 : 0);
+    a->setInt("prefetch", scene == Scene::Prefetch ? 1 : 0);
+    a->setFloat("effectiveTarget", 40);
     a->setInt("processing", 1);
     float meters[32] = {};
     for (int i = 0; i < active && i < 32; ++i) meters[i] = 0.25f + 0.08f * float(i % 3);
+    if (scene == Scene::StereoMix) meters[0] = meters[1] = 0.95f;  // the sum of 8 channels is hot
     a->setBinary("meters", meters, sizeof(meters));
     a->setInt("meterCount", meterCount);
     c->notify(msg);
     msg->release();
 }
 
-bool snapshot(Variant v, const std::string& path, bool offline, int theme) {
+bool snapshot(Variant v, const std::string& path, Scene scene, int theme, const char* language) {
+    omtui::setLanguagePreference(language, false);
     auto* c = new ReceiveController(v);
     c->initialize(nullptr);
     c->setTheme(theme);
@@ -66,14 +74,21 @@ bool snapshot(Variant v, const std::string& path, bool offline, int theme) {
     if (v == Variant::Insert) {
         c->setParamNormalized(kParamInsertMode, 1.0);
         c->setParamNormalized(kParamGain, gainNormFromDb(-3.0));
-        fakeStatus(c, offline, 2, 2);
+        if (scene == Scene::StereoMix) c->setParamNormalized(kParamChannelCount, listNormFromIndex(kChannelsMixPairs, kNumChannelModes));
+        fakeStatus(c, scene, 2, 2);
     } else {
-        fakeStatus(c, offline, 32, 8);
+        if (scene == Scene::StereoMix) c->setParamNormalized(kParamMultiMix, listNormFromIndex(kMultiMixPairs, kNumMultiMix));
+        fakeStatus(c, scene, 32, scene == Scene::StereoMix ? 14 : 8);
     }
     auto* editor = new ReceiveEditor(c);
-    bool ok = editor->createFrame();
+    bool ok = editor->createFrame(), fits = true;
     if (ok) {
+        omtui::setLanguagePreference(language, false);  // createFrame() read the user's settings
         editor->updateNow();
+        for (const auto& t : editor->textsThatDoNotFit()) {
+            std::printf("DOES NOT FIT [%s]: %s\n", language, t.c_str());
+            fits = false;
+        }
         VSTGUI::CFrame* frame = editor->getFrame();
         const VSTGUI::CRect r = frame->getViewSize();
         auto bitmap = VSTGUI::renderBitmapOffscreen(VSTGUI::CPoint(r.getWidth(), r.getHeight()), 1.0,
@@ -92,7 +107,7 @@ bool snapshot(Variant v, const std::string& path, bool offline, int theme) {
     c->terminate();
     c->release();
     std::printf("%s %s\n", ok ? "wrote" : "FAILED", path.c_str());
-    return ok;
+    return ok && fits;
 }
 
 }  // namespace
@@ -107,9 +122,14 @@ int main(int argc, char** argv) {
     InitModule();
     bool ok = true;
     for (int theme = 0; theme < 2; ++theme) {
-        const std::string suffix = theme == 0 ? ".png" : "_light.png";  // dark is the default theme
-        ok = snapshot(Variant::Insert, dir + "/omt_receive_insert" + suffix, false, theme) && ok;
-        ok = snapshot(Variant::Multi, dir + "/omt_receive_multi" + suffix, true, theme) && ok;
+        for (const char* language : {"en", "es"}) {
+            const std::string suffix = std::string(language == std::string("en") ? "" : "_es") + (theme == 0 ? ".png" : "_light.png");
+            ok = snapshot(Variant::Insert, dir + "/omt_receive_insert" + suffix, Scene::Normal, theme, language) && ok;
+            ok = snapshot(Variant::Multi, dir + "/omt_receive_multi" + suffix, Scene::Offline, theme, language) && ok;
+            // Round 3: prefetch note (insert) and stereo mix (Multi). Also checks that the texts fit.
+            ok = snapshot(Variant::Insert, dir + "/omt_receive_insert_prefetch" + suffix, Scene::Prefetch, theme, language) && ok;
+            ok = snapshot(Variant::Multi, dir + "/omt_receive_multi_mix" + suffix, Scene::StereoMix, theme, language) && ok;
+        }
     }
     DeinitModule();
     return ok ? 0 : 1;

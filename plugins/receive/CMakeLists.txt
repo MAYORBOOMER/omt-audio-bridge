@@ -3,6 +3,11 @@
 # variants ("OMT Receive" insert and "OMT Receive Multi" multi-output).
 # The VST3 module itself is plugins/bridge ("OMT Audio Bridge.vst3").
 
+# Themes, widgets, languages and base of the editors, shared with OMT Send.
+if(NOT TARGET omt_ui_common)
+    add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/common" "${PROJECT_BINARY_DIR}/plugins/common")
+endif()
+
 add_library(omt_receive STATIC
     include/omt_receive/register.h
     source/register.cpp
@@ -14,13 +19,12 @@ add_library(omt_receive STATIC
     source/receive_controller.h
     source/receive_controller.cpp
     source/receive_editor.h
-    source/receive_theme.h
     source/receive_editor.cpp
 )
 target_include_directories(omt_receive
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
-target_link_libraries(omt_receive PUBLIC sdk vstgui_support omtaudio::core)
+target_link_libraries(omt_receive PUBLIC sdk vstgui_support omtaudio::core PRIVATE omt_ui_common)
 target_compile_features(omt_receive PUBLIC cxx_std_20)
 set_target_properties(omt_receive PROPERTIES POSITION_INDEPENDENT_CODE ON FOLDER "OMT Audio Bridge")
 if(MSVC)
@@ -49,6 +53,6 @@ if(OMTAUDIO_BUILD_CORE_TESTS OR OMTAUDIO_BUILD_TESTS)
         ${PROJECT_SOURCE_DIR}/plugins/bridge/source/bridge_factory.cpp
         ${PROJECT_SOURCE_DIR}/third_party/vst3sdk/public.sdk/source/main/pluginfactory.cpp)
     target_include_directories(omt_receive_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
-    target_link_libraries(omt_receive_snapshot PRIVATE omt_receive sdk_hosting)
+    target_link_libraries(omt_receive_snapshot PRIVATE omt_receive omt_ui_common sdk_hosting)
     set_target_properties(omt_receive_snapshot PROPERTIES FOLDER "OMT Audio Bridge")
 endif()

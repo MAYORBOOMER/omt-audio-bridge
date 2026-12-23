@@ -87,7 +87,8 @@ constexpr const char* kDefaultGroupName = "Multitrack";
 /// with a 15-character Windows host name.
 constexpr int kMaxNameBytes = 45;
 
-/// Owner of each channel of the source, for the channel map.
+/// Owner of each channel of the source, for the channel map (same values as
+/// omtui::ChannelUse, checked in send_controller.cpp).
 enum ChannelUse : unsigned char { kChFree = 0, kChMine = 1, kChOther = 2, kChOverlap = 3 };
 
 // ----------------------------------------------------------------- messages --

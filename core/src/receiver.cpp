@@ -98,6 +98,10 @@ private:
         }
         return have;
     }
+    void noteBlock(int n) noexcept {
+        int cur = blockSeen_.load(std::memory_order_relaxed);
+        while (cur < n && !blockSeen_.compare_exchange_weak(cur, n, std::memory_order_relaxed)) {}
+    }
     void zeroDst(int count, float* const* dst, int offset, int n) noexcept {
         for (int i = 0; i < count; ++i)
             if (dst[i]) std::memset(dst[i] + offset, 0, sizeof(float) * static_cast<size_t>(n));
@@ -147,6 +151,10 @@ private:
     std::atomic<int> state_{static_cast<int>(ConnectionState::Connecting)};
     std::atomic<double> bufferedMs_{0.0};
     std::atomic<double> driftPpm_{0.0};
+    std::atomic<double> clockDriftPpm_{0.0};
+    std::atomic<double> effectiveTargetMs_{0.0};
+    std::atomic<uint64_t> bufferJumps_{0};
+    std::atomic<int> blockSeen_{0};  // largest block read since the network thread last looked
     std::atomic<double> usedHostRate_{0.0};
     std::atomic<uint64_t> frames_{0}, underruns_{0}, resyncs_{0};
     std::atomic<int64_t> bytes_{0};
@@ -160,6 +168,7 @@ void ReceiverEngine::read(uint32_t& myGen, int first, int count, float* const* d
     if (hostRate > 0 && hostRate != hostRate_.load(std::memory_order_relaxed))
         hostRate_.store(hostRate, std::memory_order_relaxed);
     readCount_.fetch_add(1, std::memory_order_relaxed);
+    noteBlock(numSamples);
 
     RingSlot::Guard g(ring_);
     int offset = 0;
@@ -215,6 +224,7 @@ void ReceiverEngine::readTimed(uint32_t& myGen, TimelineTapState& tap, int first
         hostRate_.store(hostRate, std::memory_order_relaxed);
     readCount_.fetch_add(1, std::memory_order_relaxed);
     timeReads_.fetch_add(1, std::memory_order_relaxed);
+    noteBlock(numSamples);
 
     RingSlot::Guard g(ring_);
     const int64_t maxBlock = maxBlock_.load(std::memory_order_relaxed);
@@ -247,13 +257,48 @@ void ReceiverEngine::run() {
     const float* inPtrs[kMaxChannels] = {};
     double cfgSrc = 0, cfgHost = 0;
     int cfgChannels = 0, cfgMaxIn = 0;
-    double avgFill = 0, integ = 0;
-    // After each resync the buffer level is measured for kSettleSec and that
-    // level becomes the set point: the loop then only corrects clock drift, not
-    // the arbitrary phase of the first frame relative to the DAW's blocks.
+
+    // ---- Buffer-level control -------------------------------------------
+    // The level is "fill": audio written but not yet read, measured just
+    // before each frame is written (its minimum over the frame period), with
+    // the readers' position interpolated in time.
+    //  - Settling: after every resync the level is measured for kSettleSec;
+    //    any excess over the target is then discarded in one go.
+    //  - Gross excess at any time (e.g. a backlog that arrived in a burst after
+    //    an underrun, or a reader stall) is discarded as soon as it has been
+    //    there for kExcessHoldSec.
+    //  - Target changes are applied with one jump once the value has been
+    //    still for kTargetQuietSec.
+    //  - Jumps never change pitch: ~5 ms crossfade. The PI loop only follows
+    //    clock drift, with small gains, so it never audibly bends the pitch.
     constexpr double kSettleSec = 1.0;
-    double settleSec = 0, settleSum = 0, setPoint = 0;
-    int settleN = 0;
+    constexpr double kRecentSec = 0.3;
+    constexpr double kExcessHoldSec = 0.15;
+    constexpr double kTargetQuietSec = 0.2;
+    constexpr double kFadeSec = 0.005;
+    constexpr double kSettleTolSec = 0.003;
+    constexpr double kKp = 0.1, kKi = 0.0025;        // critically damped, ~20 s
+    constexpr double kMaxInteg = 0.001, kMaxCorr = 0.002;
+
+    double avgFill = 0, integ = 0, corr = 0, setPoint = 0;
+    double settleSec = 0;
+    bool settling = true;
+    int64_t appliedTarget = 0;          // samples; what readers and the loop use
+    int64_t pendingTarget = -1;         // requested change waiting for quiet
+    auto pendingSince = clock::now();
+    int blockWin = 0, blockPrev = 0;    // observed host block (largest over ~1-2 s)
+    auto lastBlockPoll = clock::now();
+
+    struct Recent { double fill; double t; };
+    Recent recent[256];
+    int recentN = 0, recentHead = 0;
+    double streamSec = 0;               // time base for the recent window (source seconds)
+
+    // Crossfade state (allocated with the converter).
+    std::vector<std::vector<float>> fadeOld;
+    int fadeLen = 0, fadeDone = 0;
+    bool fadeFromOld = false;
+
     bool needResync = true;
     uint64_t lastReadCount = 0, lastTimeReads = 0;
     auto lastTimeChange = clock::now() - std::chrono::seconds(10);
@@ -261,6 +306,35 @@ void ReceiverEngine::run() {
     auto lastFrame = clock::now();
     auto lastStats = clock::now();
     bool everReceived = false;
+
+    auto setCorrection = [&](double c) {
+        corr = std::clamp(c, -kMaxCorr, kMaxCorr);
+        rs.setCorrection(corr);
+        driftPpm_.store(corr * 1e6);
+        clockDriftPpm_.store(integ * 1e6);
+    };
+    auto resetRecent = [&] { recentN = 0; recentHead = 0; };
+    auto pushRecent = [&](double fill) {
+        recent[recentHead] = {fill, streamSec};
+        recentHead = (recentHead + 1) % 256;
+        recentN = std::min(recentN + 1, 256);
+    };
+    // Mean / min of the level over the last `sec` seconds; false if the window is not full yet.
+    auto recentStats = [&](double sec, double& mean, double& mn) {
+        double sum = 0, oldest = streamSec;
+        int n = 0;
+        mn = 1e300;
+        for (int i = 0; i < recentN; ++i) {
+            const Recent& e = recent[(recentHead - 1 - i + 256) % 256];
+            if (streamSec - e.t > sec) break;
+            sum += e.fill;
+            mn = std::min(mn, e.fill);
+            oldest = e.t;
+            ++n;
+        }
+        mean = n ? sum / n : 0.0;
+        return n >= 2 && streamSec - oldest >= sec * 0.6;
+    };
 
     while (!stop_.load()) {
         if (!conn) {
@@ -298,6 +372,12 @@ void ReceiverEngine::run() {
             bytes_.store(conn->bytesReceived());
             ring_.collect();
         }
+        if (now - lastBlockPoll > std::chrono::seconds(1)) {
+            lastBlockPoll = now;
+            const int seen = blockSeen_.exchange(0, std::memory_order_relaxed);
+            blockWin = std::max(seen, blockPrev);  // largest block over the last 1-2 s
+            blockPrev = seen;
+        }
 
         if (!got) {
             if (everReceived && now - lastFrame > std::chrono::seconds(1))
@@ -315,13 +395,17 @@ void ReceiverEngine::run() {
         double host = hostRate_.load();
         if (host <= 0) host = f.sampleRate;
         usedHostRate_.store(host);
-        const int64_t target = static_cast<int64_t>(targetMs_.load() * host / 1000.0);
-        targetSamples_.store(target, std::memory_order_relaxed);
         const int maxBlock = maxBlock_.load();
+        // Effective target: requested, but at least one host block + 15 ms.
+        const int block = blockWin > 0 ? blockWin : maxBlock;
+        const double effMs = std::max(targetMs_.load(), 1000.0 * block / host + 15.0);
+        effectiveTargetMs_.store(effMs);
+        const int64_t wantTarget = static_cast<int64_t>(effMs * host / 1000.0);
 
         // (Re)allocate the ring when channels grow or the rate needs more room.
         PlanarRing* r = ring_.ownerGet();
-        const int wantCap = nextPow2(static_cast<int>(std::max<double>(host * 2.0, 4.0 * static_cast<double>(target) + 4.0 * maxBlock + 16384)));
+        const int wantCap = nextPow2(static_cast<int>(
+            std::max<double>(host * 2.0, 4.0 * static_cast<double>(wantTarget) + 4.0 * maxBlock + 16384)));
         if (!r || r->channels < f.channels || r->capacity < wantCap) {
             const int ch = std::max(f.channels, r ? r->channels : 1);
             ring_.replace(std::make_unique<PlanarRing>(ch, std::max(wantCap, r ? r->capacity : 0)));
@@ -339,11 +423,15 @@ void ReceiverEngine::run() {
             const int outCap = rs.maxOutputFor(cfgMaxIn);
             scratch.assign(static_cast<size_t>(cfgChannels), std::vector<float>(static_cast<size_t>(outCap), 0.0f));
             for (int c = 0; c < cfgChannels; ++c) outPtrs[static_cast<size_t>(c)] = scratch[static_cast<size_t>(c)].data();
+            fadeOld.assign(static_cast<size_t>(cfgChannels),
+                           std::vector<float>(static_cast<size_t>(kFadeSec * host) + 2, 0.0f));
+            fadeLen = fadeDone = 0;
             needResync = true;
             integ = 0;
         }
+        const int fadeS = std::max(1, static_cast<int>(kFadeSec * host));
 
-        // Where are the readers? fill = written - (start of current block + its length).
+        // Where are the readers? fill = written - (end of the block being read).
         int64_t w = written_.load(std::memory_order_relaxed);
         int64_t consumed = 0;
         if (!(timeMode && timeline_.leadStreamEnd(consumed))) {
@@ -351,43 +439,93 @@ void ReceiverEngine::run() {
             consumed = cyc.pos + cyc.len;
         }
         int64_t fill = w - consumed;
+        const int64_t safety = std::max(block, 64) + static_cast<int64_t>(0.002 * host);
+
+        // ---- one-shot level corrections (writer side only: readers never notice
+        // anything but the audio, and it works the same in both alignment modes)
+        // Discard d samples of not-yet-played audio, crossfading what would have
+        // played into what comes next.
+        auto discard = [&](int64_t d) -> int64_t {
+            d = std::min(d, fill - safety);
+            if (d < 8) return 0;
+            const int F = static_cast<int>(std::min<int64_t>(fadeS, d));
+            for (int c = 0; c < cfgChannels && c < r->channels; ++c)
+                r->readChan(c, w - d, fadeOld[static_cast<size_t>(c)].data(), F);
+            w -= d;
+            fill -= d;
+            written_.store(w, std::memory_order_release);
+            fadeLen = F;
+            fadeDone = 0;
+            fadeFromOld = true;
+            bufferJumps_.fetch_add(1, std::memory_order_relaxed);
+            return d;
+        };
+        // Insert `ins` samples of silence: fade out the tail, silence, fade in.
+        auto insertSilence = [&](int64_t ins) -> int64_t {
+            ins = std::min<int64_t>(ins, r->capacity - 4 * static_cast<int64_t>(maxBlock) - fill - 2 * fadeS);
+            if (ins < 8) return 0;
+            const int F = static_cast<int>(std::clamp<int64_t>(fill - block, 0, fadeS));
+            for (int c = 0; c < r->channels && F > 0; ++c) {
+                float* tmp = fadeOld[static_cast<size_t>(std::min(c, cfgChannels - 1))].data();
+                r->readChan(c, w - F, tmp, F);
+                for (int i = 0; i < F; ++i) tmp[i] *= 1.0f - static_cast<float>(i + 1) / static_cast<float>(F + 1);
+                r->writeChan(c, w - F, tmp, F);
+            }
+            r->zero(w, static_cast<int>(ins));
+            w += ins;
+            fill += ins;
+            written_.store(w, std::memory_order_release);
+            fadeLen = fadeS;
+            fadeDone = 0;
+            fadeFromOld = false;
+            bufferJumps_.fetch_add(1, std::memory_order_relaxed);
+            return ins;
+        };
 
         if (needResync || fill < 0) {
             // Restart the buffer `target` samples ahead of the readers, with silence.
-            const int64_t newW = consumed + target;
+            appliedTarget = wantTarget;
+            pendingTarget = -1;
+            targetSamples_.store(appliedTarget, std::memory_order_relaxed);
+            const int64_t newW = consumed + appliedTarget;
             const int64_t zFrom = std::max(w, newW - r->capacity);
             if (newW > zFrom) r->zero(zFrom, static_cast<int>(newW - zFrom));
             written_.store(newW, std::memory_order_release);
             w = newW;
-            fill = target;
-            avgFill = static_cast<double>(target);
-            setPoint = static_cast<double>(target);
-            settleSec = settleSum = 0;
-            settleN = 0;
-            rs.setCorrection(integ);  // keep the learned drift
+            fill = appliedTarget;
+            avgFill = setPoint = static_cast<double>(appliedTarget);
+            settling = true;
+            settleSec = 0;
+            resetRecent();
+            fadeLen = fadeDone = 0;
+            setCorrection(integ);  // keep the learned clock drift while settling
             if (!needResync || everReceived) resyncs_.fetch_add(1, std::memory_order_relaxed);
             needResync = false;
         }
 
         // Host-time mode: far too much buffered -> move every instance forward
         // together (in processing-order mode the readers do this themselves).
-        if (timeMode && readersActive && fill > 2 * target + 2 * maxBlock + 4096) {
-            timeline_.shift(fill - target);
-            fill = target;
-            avgFill = static_cast<double>(target);
-            settleSec = settleSum = 0;
-            settleN = 0;
+        if (timeMode && readersActive && fill > 2 * appliedTarget + 2 * maxBlock + 4096) {
+            timeline_.shift(fill - appliedTarget);
+            fill = appliedTarget;
+            avgFill = setPoint = static_cast<double>(appliedTarget);
+            settling = true;
+            settleSec = 0;
+            resetRecent();
             resyncs_.fetch_add(1, std::memory_order_relaxed);
         }
 
-        if (!readersActive && fill > target) {
+        if (!readersActive && fill > appliedTarget) {
             // Nobody is reading: keep the buffer short instead of filling it.
             bufferedMs_.store(static_cast<double>(fill) * 1000.0 / host);
             continue;
         }
 
         // Readers' position, continuous: start of the last cycle + elapsed time.
+        // If the readers have not advanced for a while (DAW stall), the level
+        // is not meaningful: hold the loop until they move again.
         double fillEst = static_cast<double>(fill);
+        bool readersStalled = false;
         for (int tries = 0; tries < 4; ++tries) {
             const uint32_t s1 = advSeq_.load(std::memory_order_acquire);
             if (s1 & 1u) continue;
@@ -399,32 +537,79 @@ void ReceiverEngine::run() {
             if (an == 0) break;
             const double nowNs = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                          clock::now().time_since_epoch()).count());
-            double pos = static_cast<double>(ap) + (nowNs - static_cast<double>(an)) * 1e-9 * host;
+            const double ageSec = (nowNs - static_cast<double>(an)) * 1e-9;
+            readersStalled = ageSec > std::max(3.0 * std::max(al, 1) / host, 0.02);
+            double pos = static_cast<double>(ap) + ageSec * host;
             pos = std::clamp(pos, static_cast<double>(ap), static_cast<double>(ap + 2 * std::max(al, 1)));
             fillEst = static_cast<double>(w) - pos;
             break;
         }
 
-        // Clock-drift control (PI on the smoothed fill level).
         const double frameSec = static_cast<double>(f.samples) / f.sampleRate;
-        if (readersActive) {
-            if (settleSec < kSettleSec) {
-                settleSec += frameSec;
-                settleSum += fillEst;
-                ++settleN;
-                avgFill = settleSum / settleN;
-                // Never settle above the target by more than one frame + block.
-                if (settleSec >= kSettleSec)
-                    setPoint = std::min(avgFill, static_cast<double>(target + f.samples + maxBlock));
+        if (readersActive && !readersStalled) {
+            streamSec += frameSec;
+            pushRecent(fillEst);
+            double mean = 0, mn = 0;
+
+            // 1) Live target change: wait until the value is still, then one jump.
+            if (wantTarget != appliedTarget) {
+                if (wantTarget != pendingTarget) {
+                    pendingTarget = wantTarget;
+                    pendingSince = now;
+                } else if (now - pendingSince >= std::chrono::duration<double>(kTargetQuietSec)) {
+                    const int64_t delta = wantTarget - appliedTarget;
+                    const int64_t done = delta > 0 ? insertSilence(delta) : -discard(-delta);
+                    appliedTarget = wantTarget;
+                    pendingTarget = -1;
+                    targetSamples_.store(appliedTarget, std::memory_order_relaxed);
+                    setPoint += static_cast<double>(done);
+                    avgFill += static_cast<double>(done);
+                    fillEst += static_cast<double>(done);
+                    resetRecent();
+                    pushRecent(fillEst);
+                    if (settling) settleSec = 0;  // measure again at the new level
+                }
             } else {
+                pendingTarget = -1;
+            }
+
+            const double target = static_cast<double>(appliedTarget);
+            const double tol = kSettleTolSec * host;
+            // 2) Gross excess at any time (backlog burst after an underrun, reader stall...).
+            const double hiMargin = std::max(2.0 * f.samples + block, 0.015 * host);
+            if (recentStats(kExcessHoldSec, mean, mn) && mn > std::max(setPoint, target) + hiMargin) {
+                const int64_t d = discard(static_cast<int64_t>(mean - target));
+                integ = 0;
+                setCorrection(0);
+                fillEst -= static_cast<double>(d);
+                avgFill = setPoint = fillEst;
+                settling = true;  // re-measure from here
+                settleSec = 0;
+                resetRecent();
+            } else if (settling) {
+                // 3) End of settling: discard whatever is above the target, once.
+                settleSec += frameSec;
+                if (settleSec >= kSettleSec && recentStats(kRecentSec, mean, mn)) {
+                    double level = mean;
+                    if (mean - target > tol) {
+                        level -= static_cast<double>(discard(static_cast<int64_t>(mean - target)));
+                        integ = 0;  // the excess was not clock drift
+                    }
+                    setPoint = avgFill = level;
+                    settling = false;
+                    setCorrection(integ);
+                }
+            } else if (std::abs(fillEst - setPoint) > hiMargin) {
+                // Far off (burst, stall, jitter spike): not clock drift. Hold the
+                // loop; a lasting excess is discarded by (2), a lasting deficit
+                // ends in a resync.
+            } else {
+                // 4) Clock drift: PI on the smoothed level, small gains.
                 const double alpha = std::min(1.0, frameSec / 1.0);  // ~1 s smoothing
                 avgFill += alpha * (fillEst - avgFill);
                 const double errSec = (avgFill - setPoint) / host;
-                constexpr double kp = 0.3, ki = 0.03;  // ~6 s time constant, damping ~0.9
-                integ = std::clamp(integ + ki * errSec * frameSec, -0.002, 0.002);
-                const double corr = std::clamp(kp * errSec + integ, -0.005, 0.005);
-                rs.setCorrection(corr);
-                driftPpm_.store(integ * 1e6);
+                integ = std::clamp(integ + kKi * errSec * frameSec, -kMaxInteg, kMaxInteg);
+                setCorrection(kKp * errSec + integ);
             }
         }
         bufferedMs_.store(avgFill * 1000.0 / host);
@@ -435,6 +620,19 @@ void ReceiverEngine::run() {
         if (produced <= 0) continue;
         // Never overwrite data the readers have not consumed yet.
         if (w + produced - consumed > r->capacity - 2 * maxBlock) continue;
+        // Pending crossfade after a jump.
+        if (fadeDone < fadeLen) {
+            const int m = std::min(produced, fadeLen - fadeDone);
+            for (int c = 0; c < cfgChannels; ++c) {
+                float* o = outPtrs[static_cast<size_t>(c)];
+                const float* old = fadeOld[static_cast<size_t>(c)].data();
+                for (int i = 0; i < m; ++i) {
+                    const float g = static_cast<float>(fadeDone + i + 1) / static_cast<float>(fadeLen + 1);
+                    o[i] = o[i] * g + (fadeFromOld ? old[fadeDone + i] * (1.0f - g) : 0.0f);
+                }
+            }
+            fadeDone += m;
+        }
         for (int c = 0; c < r->channels; ++c)
             r->writeChan(c, w, c < cfgChannels ? outPtrs[static_cast<size_t>(c)] : nullptr, produced);
         written_.store(w + produced, std::memory_order_release);
@@ -458,6 +656,10 @@ ReceiverStatus ReceiverEngine::status() const {
     s.bytesReceived = bytes_.load();
     s.hostTimeAligned = timeMode_.load();
     s.timelineJumps = timeline_.jumps();
+    s.effectiveTargetMs = effectiveTargetMs_.load() > 0 ? effectiveTargetMs_.load() : s.targetLatencyMs;
+    s.playbackSpeed = 1.0 + s.driftPpm * 1e-6;
+    s.clockDriftPpm = clockDriftPpm_.load();
+    s.bufferJumps = bufferJumps_.load();
     return s;
 }
 

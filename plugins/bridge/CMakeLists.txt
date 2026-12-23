@@ -56,7 +56,7 @@ if(SMTG_MAC)
     # Phase 2 (macOS): Info.plist / bundle identifier, signing of libomt.dylib.
     smtg_target_set_bundle(omt_audio_bridge
         BUNDLE_IDENTIFIER "io.github.omtaudiobridge.vst3"
-        COMPANY_NAME "OMT Audio Bridge")
+        COMPANY_NAME "Mayor Boomer's Plugins")
 endif()
 
 # ---------------------------------------------------------------- tests ----

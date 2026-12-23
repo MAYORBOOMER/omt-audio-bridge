@@ -9,7 +9,9 @@ using namespace Steinberg;
 
 namespace {
 constexpr int32 kMagic = 0x524D544F;  // "OMTR" little-endian
-constexpr int32 kVersion = 1;
+// Version 2 (2026-12-23): "Channels" has 4 entries instead of 2 (stereo mix
+// added), Multi has no "Output layout" (ID 20) and gains "Stereo mix" (ID 22).
+constexpr int32 kVersion = 2;
 constexpr int32 kMaxSourceBytes = 4096;
 }  // namespace
 
@@ -17,7 +19,7 @@ std::vector<Vst::ParamID> paramsFor(Variant v) {
     if (v == Variant::Insert)
         return {kParamGain, kParamMute, kParamLatency, kParamBypass, kParamInsertMode, kParamChannelCount,
                 kParamSourceLeft, kParamSourceRight};
-    return {kParamGain, kParamMute, kParamLatency, kParamLayout, kParamFirstChannel};
+    return {kParamGain, kParamMute, kParamLatency, kParamFirstChannel, kParamMultiMix};
 }
 
 bool ReceiveState::write(IBStream* stream) const {
@@ -46,7 +48,14 @@ bool ReceiveState::read(IBStream* stream) {
         uint32 id = 0;
         double value = 0;
         if (!s.readInt32u(id) || !s.readDouble(value)) return false;
-        params.emplace_back(id, clamp01(value));
+        value = clamp01(value);
+        // List parameters store normalized values, so a list that grew must be
+        // re-mapped by index: version 1 "Channels" had 2 entries.
+        if (version < 2 && id == kParamChannelCount)
+            value = listNormFromIndex(listIndexFromNorm(value, kChannelModesV1), kNumChannelModes);
+        // Removed parameters stay reserved and are dropped here.
+        if (id == kParamLayoutReserved) continue;
+        params.emplace_back(id, value);
     }
     int32 len = 0;
     source.clear();

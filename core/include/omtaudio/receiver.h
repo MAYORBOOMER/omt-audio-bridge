@@ -40,7 +40,11 @@ public:
     void prepare(double hostSampleRate, int maxBlockSize);
 
     /// Requested buffer target. The shared connection uses the largest value
-    /// requested by its instances. Clamped to [kMinTargetLatencyMs, kMaxTargetLatencyMs].
+    /// requested by its instances, but never less than the host block + 15 ms
+    /// (see ReceiverStatus::effectiveTargetMs). Clamped to [kMinTargetLatencyMs,
+    /// kMaxTargetLatencyMs]. Applied live: changes are grouped until the value
+    /// stays still for 200 ms, then the buffer jumps once with a ~5 ms crossfade
+    /// (raising inserts silence, lowering discards audio).
     void setTargetLatencyMs(double ms);
     double targetLatencyMs() const noexcept;
 

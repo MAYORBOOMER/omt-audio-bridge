@@ -70,8 +70,8 @@ std::atomic<double>* ReceiveProcessor::mirror(ParamID id) {
         case kParamChannelCount: return &channelCount_;
         case kParamSourceLeft: return &sourceLeft_;
         case kParamSourceRight: return &sourceRight_;
-        case kParamLayout: return &layout_;
-        case kParamFirstChannel: return &firstChannel_;
+        case kParamFirstChannel: return variant_ == Variant::Multi ? &firstChannel_ : nullptr;
+        case kParamMultiMix: return variant_ == Variant::Multi ? &multiMix_ : nullptr;
         default: return nullptr;
     }
 }
@@ -86,7 +86,12 @@ tresult PLUGIN_API ReceiveProcessor::initialize(FUnknown* context) {
     } else {
         // Instruments are expected to have an event input; it is not used.
         addEventInput(reinterpret_cast<const TChar*>(u"Event In (unused)"), 1);
-        rebuildOutputBuses();
+        // Fixed: 16 stereo buses (32 channels), created once and never removed
+        // (changing the bus count made REAPER stay at 2 outputs, chat4_reaper_1).
+        for (int b = 0; b < kMultiBuses; ++b)
+            addAudioOutput(reinterpret_cast<const TChar*>(u"OMT"), SpeakerArr::kStereo, b == 0 ? kMain : kAux,
+                           b == 0 ? BusInfo::kDefaultActive : 0);
+        renameOutputBuses();
     }
     return kResultOk;
 }
@@ -120,7 +125,9 @@ tresult PLUGIN_API ReceiveProcessor::setupProcessing(ProcessSetup& setup) {
     sampleRate_ = setup.sampleRate > 0 ? setup.sampleRate : 48000.0;
     maxBlock_ = std::max<int32>(setup.maxSamplesPerBlock, 1);
     chunk_ = std::clamp(maxBlock_, 64, omtaudio::kMaxBlockSize);
-    scratch_.assign(static_cast<size_t>(chunk_) * 2, 0.0f);
+    // One buffer per source channel: stereo mix and Multi read all 32 at once.
+    scratch_.assign(static_cast<size_t>(chunk_) * kMaxSourceChannels, 0.0f);
+    mixScratch_.assign(static_cast<size_t>(chunk_) * 2, 0.0f);
     processMode_.store(setup.processMode);
     std::lock_guard<std::mutex> lock(configMutex_);
     if (current_) current_->prepare(sampleRate_, maxBlock_);
@@ -145,23 +152,27 @@ tresult PLUGIN_API ReceiveProcessor::setBusArrangements(SpeakerArrangement* inpu
             return kResultFalse;
         return AudioEffect::setBusArrangements(inputs, numIns, outputs, numOuts);
     }
-    const Layout& layout = kLayouts[listIndexFromNorm(layout_.load(), kNumLayouts)];
-    if (numIns != 0 || numOuts != layout.buses || !outputs) return kResultFalse;
+    // Multi: only the fixed layout, 16 stereo outputs.
+    if (numIns != 0 || numOuts != kMultiBuses || !outputs) return kResultFalse;
     for (int32 i = 0; i < numOuts; ++i)
-        if (outputs[i] != (layout.width == 2 ? SpeakerArr::kStereo : SpeakerArr::kMono)) return kResultFalse;
+        if (outputs[i] != SpeakerArr::kStereo) return kResultFalse;
     return AudioEffect::setBusArrangements(inputs, numIns, outputs, numOuts);
 }
 
-void ReceiveProcessor::rebuildOutputBuses() {
+void ReceiveProcessor::renameOutputBuses() {
+    // Only the names change (the controller then calls restartComponent with
+    // kIoTitlesChanged). The buses themselves, their arrangement and which
+    // ones the host activated stay as they are.
     if (variant_ != Variant::Multi) return;
-    const Layout& layout = kLayouts[listIndexFromNorm(layout_.load(), kNumLayouts)];
     const int first = listIndexFromNorm(firstChannel_.load(), kMaxSourceChannels);
-    audioOutputs.clear();
-    for (int b = 0; b < layout.buses; ++b) {
-        const auto name = u16(busName(first + b * layout.width, layout.width));
-        addAudioOutput(reinterpret_cast<const TChar*>(name.c_str()),
-                       layout.width == 2 ? SpeakerArr::kStereo : SpeakerArr::kMono,
-                       b == 0 ? kMain : kAux, b == 0 ? BusInfo::kDefaultActive : 0);
+    const int mix = listIndexFromNorm(multiMix_.load(), kNumMultiMix);
+    for (int b = 0; b < kMultiBuses && b < static_cast<int>(audioOutputs.size()); ++b) {
+        Bus* bus = audioOutputs.at(static_cast<size_t>(b)).get();
+        if (!bus) continue;
+        const std::string name = (b == 0 && mix != kMultiMixOff) ? std::string("OMT Mix (all ch)")
+                                                                 : busName(first + b * kMultiBusWidth, kMultiBusWidth);
+        const auto n = u16(name);
+        bus->setName(n);
     }
 }
 
@@ -169,11 +180,9 @@ void ReceiveProcessor::rebuildOutputBuses() {
 tresult PLUGIN_API ReceiveProcessor::setState(IBStream* stream) {
     ReceiveState st;
     if (!st.read(stream)) return kResultFalse;
-    const double oldLayout = layout_.load(), oldFirst = firstChannel_.load();
     for (const auto& [id, value] : st.params)
         if (auto* m = mirror(id)) m->store(value);
-    if (variant_ == Variant::Multi && (oldLayout != layout_.load() || oldFirst != firstChannel_.load()))
-        rebuildOutputBuses();
+    renameOutputBuses();
     setSource(st.source);
     applyLatency();
     return kResultOk;
@@ -258,17 +267,18 @@ tresult PLUGIN_API ReceiveProcessor::notify(IMessage* message) {
     }
     if (std::strcmp(id, kMsgConfig) == 0) {
         double v = 0;
-        bool busesChanged = false;
+        bool namesChanged = false;
         if (attrs && attrs->getFloat("latency", v) == kResultOk) latency_.store(clamp01(v));
-        if (attrs && attrs->getFloat("layout", v) == kResultOk && v != layout_.load()) {
-            layout_.store(clamp01(v));
-            busesChanged = true;
-        }
-        if (attrs && attrs->getFloat("first", v) == kResultOk && v != firstChannel_.load()) {
+        // "layout" (old controllers) is ignored: the Multi buses are fixed.
+        if (variant_ == Variant::Multi && attrs && attrs->getFloat("first", v) == kResultOk && v != firstChannel_.load()) {
             firstChannel_.store(clamp01(v));
-            busesChanged = true;
+            namesChanged = true;
         }
-        if (busesChanged) rebuildOutputBuses();  // the controller then calls restartComponent
+        if (variant_ == Variant::Multi && attrs && attrs->getFloat("mix", v) == kResultOk && v != multiMix_.load()) {
+            multiMix_.store(clamp01(v));
+            namesChanged = true;
+        }
+        if (namesChanged) renameOutputBuses();  // the controller then calls restartComponent(kIoTitlesChanged)
         applyLatency();
         return kResultOk;
     }
@@ -309,6 +319,7 @@ void ReceiveProcessor::sendStatus() {
     a->setFloat("srcRate", st.sourceSampleRate);
     a->setFloat("hostRate", sampleRate_);
     a->setFloat("target", st.targetLatencyMs);
+    a->setFloat("effectiveTarget", st.effectiveTargetMs);  // max(requested, host block + 15 ms), core round 3
     a->setFloat("buffered", st.bufferedMs);
     a->setFloat("drift", st.driftPpm);
     a->setInt("underruns", static_cast<int64>(st.underruns));
@@ -320,7 +331,12 @@ void ReceiveProcessor::sendStatus() {
     a->setInt("backendOk", backend.available ? 1 : 0);
     a->setString("backend", reinterpret_cast<const TChar*>(u16(backend.description).c_str()));
     a->setString("backendErr", reinterpret_cast<const TChar*>(u16(backend.error).c_str()));
-    a->setInt("offline", (mode == kOffline || mode == kPrefetch) ? 1 : 0);
+    // Only a real offline render (faster than real time) is a problem for a
+    // live stream. kPrefetch is REAPER's anticipative FX on a track that is not
+    // monitored: audio is fine, only the latency is larger -> informative note.
+    // `mode` follows ProcessData::processMode of the last block, so it is live.
+    a->setInt("offline", mode == kOffline ? 1 : 0);
+    a->setInt("prefetch", mode == kPrefetch ? 1 : 0);
     a->setInt("processing", processing_.load() ? 1 : 0);
 
     float meters[kMaxSourceChannels];
@@ -358,6 +374,7 @@ void ReceiveProcessor::updateMeter(int index, const float* samples, int n) {
 
 tresult PLUGIN_API ReceiveProcessor::process(ProcessData& data) {
     readParameterChanges(data.inputParameterChanges);
+    processMode_.store(data.processMode, std::memory_order_relaxed);  // live: kRealtime / kPrefetch / kOffline
     if (data.numSamples <= 0 || chunk_ <= 0) return kResultOk;
 
     inProcess_.store(true, std::memory_order_seq_cst);
@@ -379,6 +396,36 @@ tresult PLUGIN_API ReceiveProcessor::process(ProcessData& data) {
     return kResultOk;
 }
 
+void ReceiveProcessor::readAllChannels(omtaudio::ReceiverHandle* rx, const omtaudio::HostTime& t, int n) {
+    // One read() per block for every channel (required by host-time alignment:
+    // a second read at the same host time would open a new epoch in the core).
+    float* ptrs[kMaxSourceChannels];
+    for (int c = 0; c < kMaxSourceChannels; ++c) ptrs[c] = scratch_.data() + static_cast<size_t>(c) * chunk_;
+    if (rx)
+        rx->read(0, kMaxSourceChannels, ptrs, n, sampleRate_, t);
+    else
+        for (int c = 0; c < kMaxSourceChannels; ++c) std::fill(ptrs[c], ptrs[c] + n, 0.0f);
+}
+
+void ReceiveProcessor::mixAllChannels(bool pairs, int n, float* L, float* R) const {
+    // Stereo mix of every source channel at unity: no hidden attenuation, the
+    // gain control and the peak meters show when the sum gets too hot.
+    std::fill(L, L + n, 0.0f);
+    std::fill(R, R + n, 0.0f);
+    for (int c = 0; c < kMaxSourceChannels; ++c) {
+        const float* x = scratch_.data() + static_cast<size_t>(c) * chunk_;
+        if (pairs) {
+            float* d = (c % 2 == 0) ? L : R;  // channels 1, 3, 5... left; 2, 4, 6... right
+            for (int s = 0; s < n; ++s) d[s] += x[s];
+        } else {
+            for (int s = 0; s < n; ++s) {
+                L[s] += x[s];
+                R[s] += x[s];
+            }
+        }
+    }
+}
+
 void ReceiveProcessor::processInsert(ProcessData& data, omtaudio::ReceiverHandle* rx,
                                      const omtaudio::HostTime& t, int offset, int n) {
     const float target = mute_.load(std::memory_order_relaxed) >= 0.5 ? 0.0f
@@ -387,25 +434,37 @@ void ReceiveProcessor::processInsert(ProcessData& data, omtaudio::ReceiverHandle
     const float dg = (target - g0) / static_cast<float>(n);
     currentGain_ = target;
 
-    const bool mix = listIndexFromNorm(insertMode_.load(std::memory_order_relaxed), 2) == 1;
-    const int count = listIndexFromNorm(channelCount_.load(std::memory_order_relaxed), 2) + 1;
-    const int left = listIndexFromNorm(sourceLeft_.load(std::memory_order_relaxed), kMaxSourceChannels);
-    const int right = count == 2 ? listIndexFromNorm(sourceRight_.load(std::memory_order_relaxed), kMaxSourceChannels) : left;
+    const bool mixTrack = listIndexFromNorm(insertMode_.load(std::memory_order_relaxed), 2) == 1;
+    const int mode = listIndexFromNorm(channelCount_.load(std::memory_order_relaxed), kNumChannelModes);
+    const bool mixAll = mode == kChannelsMixPairs || mode == kChannelsMixCenter;
 
-    float* sL = scratch_.data();
-    float* sR = scratch_.data() + chunk_;
-    if (rx) {
-        const int lo = std::min(left, right), hi = std::max(left, right);
-        float* ptrs[kMaxSourceChannels] = {};
-        ptrs[left - lo] = sL;
-        if (right != left) ptrs[right - lo] = sR;
-        rx->read(lo, hi - lo + 1, ptrs, n, sampleRate_, t);  // one read per block (host-time alignment)
+    float* sL = nullptr;
+    float* sR = nullptr;
+    int count = 2;  // meters
+    if (mixAll) {
+        readAllChannels(rx, t, n);
+        sL = mixScratch_.data();
+        sR = mixScratch_.data() + chunk_;
+        mixAllChannels(mode == kChannelsMixPairs, n, sL, sR);
     } else {
-        std::fill(sL, sL + n, 0.0f);
+        count = mode == kChannelsStereo ? 2 : 1;
+        const int left = listIndexFromNorm(sourceLeft_.load(std::memory_order_relaxed), kMaxSourceChannels);
+        const int right = count == 2 ? listIndexFromNorm(sourceRight_.load(std::memory_order_relaxed), kMaxSourceChannels) : left;
+        sL = scratch_.data();
+        sR = scratch_.data() + chunk_;
+        if (rx) {
+            const int lo = std::min(left, right), hi = std::max(left, right);
+            float* ptrs[kMaxSourceChannels] = {};
+            ptrs[left - lo] = sL;
+            if (right != left) ptrs[right - lo] = sR;
+            rx->read(lo, hi - lo + 1, ptrs, n, sampleRate_, t);  // one read per block (host-time alignment)
+        } else {
+            std::fill(sL, sL + n, 0.0f);
+        }
+        if (right == left) sR = sL;
     }
-    if (right == left) sR = sL;
 
-    // Meters: received channels after gain (not the track audio).
+    // Meters: received channels (or the mix) after gain, not the track audio.
     const float gm = std::max(g0, target);
     for (int c = 0; c < count; ++c) {
         const float* src = c == 0 ? sL : sR;
@@ -423,8 +482,15 @@ void ReceiveProcessor::processInsert(ProcessData& data, omtaudio::ReceiverHandle
     AudioBusBuffers& out = data.outputs[0];
     out.silenceFlags = 0;
     const int nOut = out.numChannels;
-    if (nOut == 1 && sR != sL)
-        for (int i = 0; i < n; ++i) sL[i] = 0.5f * (sL[i] + sR[i]);
+    if (nOut == 1 && sR != sL) {
+        // Mono track: 2 chosen channels are averaged (as before); a stereo mix
+        // of all channels is summed at unity (pairs: L + R = every channel;
+        // centre: L already holds every channel).
+        if (mode == kChannelsStereo)
+            for (int i = 0; i < n; ++i) sL[i] = 0.5f * (sL[i] + sR[i]);
+        else if (mode == kChannelsMixPairs)
+            for (int i = 0; i < n; ++i) sL[i] += sR[i];
+    }
 
     const AudioBusBuffers* in = data.numInputs > 0 ? &data.inputs[0] : nullptr;
     if (bypass_.load(std::memory_order_relaxed) >= 0.5) {
@@ -448,7 +514,7 @@ void ReceiveProcessor::processInsert(ProcessData& data, omtaudio::ReceiverHandle
         o += offset;
         const float* src = (nOut == 1 || ch == 0) ? sL : sR;
         const float* i = nullptr;
-        if (mix && in && in->channelBuffers32 && in->numChannels > 0) {
+        if (mixTrack && in && in->channelBuffers32 && in->numChannels > 0) {
             const int ic = std::min(ch, in->numChannels - 1);
             if (in->channelBuffers32[ic]) i = in->channelBuffers32[ic] + offset;
         }
@@ -469,55 +535,54 @@ void ReceiveProcessor::processMulti(ProcessData& data, omtaudio::ReceiverHandle*
     const float dg = (target - g0) / static_cast<float>(n);
     currentGain_ = target;
 
-    const Layout& layout = kLayouts[listIndexFromNorm(layout_.load(std::memory_order_relaxed), kNumLayouts)];
     const int first = listIndexFromNorm(firstChannel_.load(std::memory_order_relaxed), kMaxSourceChannels);
+    const int mixMode = listIndexFromNorm(multiMix_.load(std::memory_order_relaxed), kNumMultiMix);
 
-    float* ptrs[kMaxSourceChannels] = {};
-    int meterPos[kMaxSourceChannels];
-    int lo = kMaxSourceChannels, hi = -1;
+    // Every source channel in one read; then each output is copied from it.
+    readAllChannels(rx, t, n);
+    float* mixL = mixScratch_.data();
+    float* mixR = mixScratch_.data() + chunk_;
+    if (mixMode != kMultiMixOff) mixAllChannels(mixMode == kMultiMixPairs, n, mixL, mixR);
 
-    for (int32 b = 0; b < data.numOutputs; ++b) {
+    // Some hosts hand the same buffer to several inactive buses: write each
+    // buffer once (bus 1, the main output, first).
+    const float* written[kMultiBuses * kMultiBusWidth] = {};
+    int numWritten = 0;
+    bool fed[kMaxSourceChannels] = {};
+
+    for (int32 b = 0; b < data.numOutputs && b < kMultiBuses; ++b) {
         AudioBusBuffers& bus = data.outputs[b];
         bus.silenceFlags = 0;
         if (!bus.channelBuffers32) continue;
-        for (int32 c = 0; c < bus.numChannels; ++c) {
+        for (int32 c = 0; c < bus.numChannels && c < kMultiBusWidth; ++c) {
             float* o = bus.channelBuffers32[c];
             if (!o) continue;
             o += offset;
-            const int pos = b * layout.width + c;  // output position
-            const int src = c < layout.width ? first + pos : kMaxSourceChannels;
-            if (rx && src < kMaxSourceChannels && !ptrs[src]) {
-                bool aliased = false;  // some hosts share one buffer between inactive buses
-                for (int k = lo; k <= hi && !aliased; ++k) aliased = ptrs[k] == o;
-                if (!aliased) {
-                    ptrs[src] = o;
-                    meterPos[src] = pos;
-                    lo = std::min(lo, src);
-                    hi = std::max(hi, src);
-                    continue;
-                }
+            bool seen = false;
+            for (int k = 0; k < numWritten && !seen; ++k) seen = written[k] == o;
+            if (seen) continue;
+            written[numWritten++] = o;
+
+            const int pos = b * kMultiBusWidth + c;  // output position = meter index
+            const float* src = nullptr;
+            if (b == 0 && mixMode != kMultiMixOff)
+                src = c == 0 ? mixL : mixR;
+            else if (first + pos < kMaxSourceChannels)
+                src = scratch_.data() + static_cast<size_t>(first + pos) * chunk_;
+            if (!src) {
+                std::fill(o, o + n, 0.0f);
+                continue;
             }
-            std::fill(o, o + n, 0.0f);
+            float g = g0;
+            for (int s = 0; s < n; ++s) { g += dg; o[s] = g * src[s]; }
+            updateMeter(pos, o, n);
+            fed[pos] = true;
         }
     }
-
-    if (rx && hi >= lo) rx->read(lo, hi - lo + 1, ptrs + lo, n, sampleRate_, t);
-
-    const int count = std::min(kMaxSourceChannels, layout.buses * layout.width);
-    for (int src = lo; src <= hi; ++src) {
-        float* o = ptrs[src];
-        if (!o) continue;
-        float g = g0;
-        for (int s = 0; s < n; ++s) { g += dg; o[s] *= g; }
-        updateMeter(meterPos[src], o, n);
-    }
-    // Positions without audio (inactive bus, channel beyond the stream) fall.
-    for (int pos = 0; pos < count; ++pos) {
-        bool fed = false;
-        for (int src = lo; src <= hi && !fed; ++src) fed = ptrs[src] && meterPos[src] == pos;
-        if (!fed) updateMeter(pos, nullptr, n);
-    }
-    meterCount_.store(count, std::memory_order_relaxed);
+    // Positions without audio (inactive bus, channel beyond the source) fall.
+    for (int pos = 0; pos < kMaxSourceChannels; ++pos)
+        if (!fed[pos]) updateMeter(pos, nullptr, n);
+    meterCount_.store(kMaxSourceChannels, std::memory_order_relaxed);
 }
 
 }  // namespace omtreceive

@@ -78,7 +78,8 @@ struct ReceiverStatus {
     double hostSampleRate = 0.0;     ///< Sample rate the DAW asked for.
     double targetLatencyMs = 0.0;    ///< Target buffer.
     double bufferedMs = 0.0;         ///< Measured (smoothed) buffered audio. Approx. added latency.
-    double driftPpm = 0.0;           ///< Clock correction currently applied (+ = source faster than host).
+    double driftPpm = 0.0;           ///< Total speed correction applied right now, in ppm (+ = playing faster).
+                                     ///< Includes the clock-drift estimate and the buffer-level correction.
     uint64_t framesReceived = 0;     ///< OMT audio frames received.
     uint64_t underruns = 0;          ///< Blocks where the DAW asked for more audio than was buffered.
     uint64_t resyncs = 0;            ///< Hard buffer resets (after underrun/overrun/rate change).
@@ -86,6 +87,12 @@ struct ReceiverStatus {
     int users = 0;                   ///< Plugin instances sharing this connection.
     bool hostTimeAligned = false;    ///< Instances are aligned by host time (else by processing order).
     uint64_t timelineJumps = 0;      ///< Host timeline discontinuities handled (seek, loop, stop/start).
+    // Added in round 3 (append-only).
+    double effectiveTargetMs = 0.0;  ///< Target really used: max(requested, host block + 15 ms). Show it in the UI.
+    double playbackSpeed = 1.0;      ///< Speed factor applied now (1.0003 = 300 ppm faster). = 1 + driftPpm * 1e-6.
+    double clockDriftPpm = 0.0;      ///< Estimated clock difference source vs host (slow, integral part).
+    uint64_t bufferJumps = 0;        ///< One-shot level corrections (excess discarded or silence inserted),
+                                     ///< each with a ~5 ms crossfade and no pitch change.
 };
 
 /// Snapshot of a sender. Values are shared by every instance writing to the same source.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Renders the OMT Send editor offscreen to PNG files, with a simulated status,
-// for documentation and visual checks.   omt_send_snapshot <output-folder>
+// for documentation and visual checks, in both
+// themes and languages. Fails if a text does not fit in its place.
+//   omt_send_snapshot <output-folder>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -69,7 +71,8 @@ void fakeStatus(SendController* c, const Scene& s) {
     c->notify(msg);
 }
 
-bool snapshot(const Scene& s, const std::string& path, int theme) {
+bool snapshot(const Scene& s, const std::string& path, int theme, const char* language) {
+    omtui::setLanguagePreference(language, false);
     auto* c = new SendController;
     c->initialize(nullptr);
     c->setTheme(theme);
@@ -84,9 +87,14 @@ bool snapshot(const Scene& s, const std::string& path, int theme) {
     }
     fakeStatus(c, s);
     auto* editor = new SendEditor(c);
-    bool ok = editor->createFrame();
+    bool ok = editor->createFrame(), fits = true;
     if (ok) {
+        omtui::setLanguagePreference(language, false);  // createFrame() read the user's settings
         editor->updateNow();
+        for (const auto& t : editor->textsThatDoNotFit()) {
+            std::printf("DOES NOT FIT [%s]: %s\n", language, t.c_str());
+            fits = false;
+        }
         VSTGUI::CFrame* frame = editor->getFrame();
         const VSTGUI::CRect r = frame->getViewSize();
         auto bitmap = VSTGUI::renderBitmapOffscreen(VSTGUI::CPoint(r.getWidth(), r.getHeight()), 1.0,
@@ -105,7 +113,7 @@ bool snapshot(const Scene& s, const std::string& path, int theme) {
     c->terminate();
     c->release();
     std::printf("%s %s\n", ok ? "wrote" : "FAILED", path.c_str());
-    return ok;
+    return ok && fits;
 }
 
 }  // namespace
@@ -122,7 +130,8 @@ int main(int argc, char** argv) {
     bool ok = true;
     for (const Scene& s : scenes)
         for (int theme = 0; theme < 2; ++theme)
-            ok = snapshot(s, dir + "/" + s.file + (theme == 0 ? ".png" : "_light.png"), theme) && ok;
+            for (const char* language : {"en", "es"})
+                ok = snapshot(s, dir + "/" + s.file + (language == std::string("en") ? "" : "_es") + (theme == 0 ? ".png" : "_light.png"), theme, language) && ok;
     DeinitModule();
     return ok ? 0 : 1;
 }

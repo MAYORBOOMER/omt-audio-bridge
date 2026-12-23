@@ -123,6 +123,9 @@ tresult PLUGIN_API ReceiveController::initialize(FUnknown* context) {
         auto* count = new StringListParameter(t16(u"Channels"), kParamChannelCount, nullptr, ParameterInfo::kIsList);
         count->appendString(t16(u"1 (mono)"));
         count->appendString(t16(u"2 (stereo)"));
+        // New values go at the end of the list (state version 2 re-maps old projects).
+        count->appendString(t16(u"Stereo mix (all ch): pairs"));
+        count->appendString(t16(u"Stereo mix (all ch): center"));
         parameters.addParameter(count);
         setDefault(count, kParamChannelCount);
 
@@ -133,13 +136,13 @@ tresult PLUGIN_API ReceiveController::initialize(FUnknown* context) {
         parameters.addParameter(right);
         setDefault(right, kParamSourceRight);
     } else {
-        auto* layout = new StringListParameter(t16(u"Output layout"), kParamLayout, nullptr, ParameterInfo::kIsList);
-        for (const Layout& l : kLayouts) {
-            const auto s = StringConvert::convert(std::string(l.name));
-            layout->appendString(reinterpret_cast<const TChar*>(s.c_str()));
-        }
-        parameters.addParameter(layout);
+        // Fixed 16 x stereo buses: there is no "Output layout" (ID 20 stays reserved).
         parameters.addParameter(channelList(u"First source channel", kParamFirstChannel, 0));
+        auto* mix = new StringListParameter(t16(u"Stereo mix"), kParamMultiMix, nullptr, ParameterInfo::kIsList);
+        mix->appendString(t16(u"Off"));
+        mix->appendString(t16(u"Bus 1: all ch, pairs"));
+        mix->appendString(t16(u"Bus 1: all ch, center"));
+        parameters.addParameter(mix);
     }
     return kResultOk;
 }
@@ -156,19 +159,18 @@ tresult PLUGIN_API ReceiveController::getParamStringByValue(ParamID tag, ParamVa
 tresult PLUGIN_API ReceiveController::setComponentState(IBStream* stream) {
     ReceiveState st;
     if (!st.read(stream)) return kResultFalse;
-    const double oldLayout = getParamNormalized(kParamLayout);
     const double oldFirst = getParamNormalized(kParamFirstChannel);
+    const double oldMix = getParamNormalized(kParamMultiMix);
     loadingState_ = true;
     for (const auto& [id, value] : st.params)
         if (getParameterObject(id)) EditControllerEx1::setParamNormalized(id, value);
     loadingState_ = false;
     source_ = st.source;
-    if (variant_ == Variant::Multi && componentHandler) {
-        if (oldLayout != getParamNormalized(kParamLayout))
-            componentHandler->restartComponent(kIoChanged);
-        else if (oldFirst != getParamNormalized(kParamFirstChannel))
-            componentHandler->restartComponent(kIoTitlesChanged);
-    }
+    // The buses never change; only their names may (the processor already
+    // renamed them in its setState).
+    if (variant_ == Variant::Multi && componentHandler &&
+        (oldFirst != getParamNormalized(kParamFirstChannel) || oldMix != getParamNormalized(kParamMultiMix)))
+        componentHandler->restartComponent(kIoTitlesChanged);
     return kResultOk;
 }
 
@@ -177,12 +179,10 @@ tresult PLUGIN_API ReceiveController::setParamNormalized(ParamID tag, ParamValue
     const tresult r = EditControllerEx1::setParamNormalized(tag, value);
     if (r != kResultOk || loadingState_ || before == getParamNormalized(tag)) return r;
     // These settings are applied by the processor outside the audio thread
-    // (connection latency, bus layout), so they also travel as a message.
-    if (tag == kParamLatency || tag == kParamLayout || tag == kParamFirstChannel) sendConfig();
-    if (variant_ == Variant::Multi && componentHandler) {
-        if (tag == kParamLayout) componentHandler->restartComponent(kIoChanged);
-        if (tag == kParamFirstChannel) componentHandler->restartComponent(kIoTitlesChanged);
-    }
+    // (connection latency, bus names), so they also travel as a message.
+    if (tag == kParamLatency || tag == kParamFirstChannel || tag == kParamMultiMix) sendConfig();
+    if (variant_ == Variant::Multi && componentHandler && (tag == kParamFirstChannel || tag == kParamMultiMix))
+        componentHandler->restartComponent(kIoTitlesChanged);  // names only, never kIoChanged
     return r;
 }
 
@@ -200,8 +200,8 @@ void ReceiveController::sendConfig() {
     if (auto* a = msg->getAttributes()) {
         a->setFloat("latency", getParamNormalized(kParamLatency));
         if (variant_ == Variant::Multi) {
-            a->setFloat("layout", getParamNormalized(kParamLayout));
             a->setFloat("first", getParamNormalized(kParamFirstChannel));
+            a->setFloat("mix", getParamNormalized(kParamMultiMix));
         }
     }
     sendMessage(msg);
@@ -249,6 +249,7 @@ tresult PLUGIN_API ReceiveController::notify(IMessage* message) {
     if (a->getFloat("srcRate", d) == kResultOk) s.sourceRate = d;
     if (a->getFloat("hostRate", d) == kResultOk) s.hostRate = d;
     if (a->getFloat("target", d) == kResultOk) s.targetMs = d;
+    if (a->getFloat("effectiveTarget", d) == kResultOk) s.effectiveTargetMs = d;
     if (a->getFloat("buffered", d) == kResultOk) s.bufferedMs = d;
     if (a->getFloat("drift", d) == kResultOk) s.driftPpm = d;
     if (a->getInt("underruns", i) == kResultOk) s.underruns = i;
@@ -261,6 +262,7 @@ tresult PLUGIN_API ReceiveController::notify(IMessage* message) {
     s.backend = readStringAttr(a, "backend");
     s.backendError = readStringAttr(a, "backendErr");
     if (a->getInt("offline", i) == kResultOk) s.offline = i != 0;
+    if (a->getInt("prefetch", i) == kResultOk) s.prefetch = i != 0;
     if (a->getInt("processing", i) == kResultOk) s.processing = i != 0;
     if (a->getInt("meterCount", i) == kResultOk) s.meterCount = static_cast<int>(std::clamp<int64>(i, 0, kMaxSourceChannels));
     const void* data = nullptr;

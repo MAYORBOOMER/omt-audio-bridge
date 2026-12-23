@@ -3,6 +3,11 @@
 # VST3 module is plugins/bridge ("OMT Audio Bridge.vst3"), which links this
 # target by name and calls omtsend::registerClasses().
 
+# Themes, widgets, languages and base of the editors, shared with OMT Receive.
+if(NOT TARGET omt_ui_common)
+    add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/common" "${PROJECT_BINARY_DIR}/plugins/common")
+endif()
+
 add_library(omt_send STATIC
     include/omt_send/register.h
     source/register.cpp
@@ -15,13 +20,11 @@ add_library(omt_send STATIC
     source/send_controller.cpp
     source/send_editor.h
     source/send_editor.cpp
-    source/send_widgets.h
 )
 target_include_directories(omt_send
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source
-            ${PROJECT_SOURCE_DIR}/plugins/receive/source)  # receive_theme.h: one palette for both plugins
-target_link_libraries(omt_send PUBLIC sdk vstgui_support omtaudio::core)
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
+target_link_libraries(omt_send PUBLIC sdk vstgui_support omtaudio::core PRIVATE omt_ui_common)
 target_compile_features(omt_send PUBLIC cxx_std_20)
 set_target_properties(omt_send PROPERTIES POSITION_INDEPENDENT_CODE ON FOLDER "OMT Audio Bridge")
 if(MSVC)
@@ -62,9 +65,8 @@ if((OMTAUDIO_BUILD_CORE_TESTS OR OMTAUDIO_BUILD_TESTS) AND TARGET omt_audio_brid
         tests/send_snapshot.cpp
         ${PROJECT_SOURCE_DIR}/plugins/bridge/source/bridge_factory.cpp
         ${vst3_src}/main/pluginfactory.cpp)
-    target_include_directories(omt_send_snapshot PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/source ${PROJECT_SOURCE_DIR}/plugins/receive/source)
-    target_link_libraries(omt_send_snapshot PRIVATE omt_send omt_receive sdk_hosting)
+    target_include_directories(omt_send_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
+    target_link_libraries(omt_send_snapshot PRIVATE omt_send omt_receive omt_ui_common sdk_hosting)
     set_target_properties(omt_send_snapshot PROPERTIES FOLDER "OMT Audio Bridge")
     if(MSVC)  # sources are UTF-8
         target_compile_options(omt_send_host_test PRIVATE /utf-8)

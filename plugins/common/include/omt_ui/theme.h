@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-// OMT Receive - editor colour themes (dark / light), after the designs in
-// "D:\PROYECTO OMT VST\INTERFAZ VISUAL". All colours live here.
+// OMT Audio Bridge - editor colour themes (dark / light), after the designs in
+// "INTERFAZ VISUAL". All the colours of the three plugins live here.
 #pragma once
 
 #include "vstgui/lib/ccolor.h"
 
-namespace omtreceive {
+namespace omtui {
 
 struct Theme {
     bool dark;
@@ -82,4 +82,4 @@ inline const Theme& themeFor(int index) {
     return index == 1 ? kLight : kDark;
 }
 
-}  // namespace omtreceive
+}  // namespace omtui

@@ -20,12 +20,14 @@ struct UiStatus {
     int channels = 0;
     double sourceRate = 0, hostRate = 0;
     double targetMs = 0, bufferedMs = 0, driftPpm = 0;
+    double effectiveTargetMs = 0;  // target the core really uses (>= targetMs; minimum = host block + 15 ms)
     long long underruns = 0, resyncs = 0, frames = 0, jumps = 0;
     int users = 0;
     bool hostTimeAligned = false;
     bool backendOk = false;
     std::string backend, backendError;
-    bool offline = false;
+    bool offline = false;         // kOffline: render faster than real time -> red warning
+    bool prefetch = false;        // kPrefetch (REAPER anticipative FX, track not monitored) -> info note
     bool processing = false;
     std::array<float, kMaxSourceChannels> meters{};
     int meterCount = 0;

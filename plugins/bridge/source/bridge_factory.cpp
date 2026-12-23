@@ -12,7 +12,10 @@
 #define OMTAUDIO_BRIDGE_VERSION "0.0.0"
 #endif
 
-#define OMTAUDIO_VENDOR "OMT Audio Bridge"
+// Chosen by Miguel (2026-12-23), refines coordinator decision 5. DAWs group
+// plugins by vendor and use it for preset folders: never change after release.
+// Straight ASCII apostrophe on purpose.
+#define OMTAUDIO_VENDOR "Mayor Boomer's Plugins"
 #define OMTAUDIO_URL "https://github.com/"
 #define OMTAUDIO_EMAIL "mailto:"
 

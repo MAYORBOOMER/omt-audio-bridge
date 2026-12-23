@@ -50,7 +50,7 @@ private:
     // --- configuration (UI thread) ---
     void setSource(const std::string& source);
     void applyLatency();
-    void rebuildOutputBuses();  // Multi: from layout_/firstChannel_
+    void renameOutputBuses();  // Multi: names from firstChannel_/multiMix_ (buses are fixed)
     void purgeRetired(bool force);
     void sendStatus();
     void sendSource();
@@ -62,6 +62,8 @@ private:
                       const omtaudio::HostTime& t, int offset, int n);
     void readParameterChanges(Steinberg::Vst::IParameterChanges* changes);
     void updateMeter(int index, const float* samples, int n);
+    void readAllChannels(omtaudio::ReceiverHandle* rx, const omtaudio::HostTime& t, int n);  // -> scratch_
+    void mixAllChannels(bool pairs, int n, float* L, float* R) const;                       // scratch_ -> L, R
 
     const Variant variant_;
 
@@ -75,7 +77,7 @@ private:
     std::atomic<double> channelCount_{defaultNorm(kParamChannelCount)};
     std::atomic<double> sourceLeft_{defaultNorm(kParamSourceLeft)};
     std::atomic<double> sourceRight_{defaultNorm(kParamSourceRight)};
-    std::atomic<double> layout_{0.0};
+    std::atomic<double> multiMix_{0.0};
     std::atomic<double> firstChannel_{0.0};
     std::atomic<double>* mirror(Steinberg::Vst::ParamID id);
 
@@ -98,7 +100,8 @@ private:
     std::atomic<bool> processing_{false};
 
     // Audio-thread scratch (allocated in setupProcessing).
-    std::vector<float> scratch_;      // 2 x chunk for the Insert variant
+    std::vector<float> scratch_;      // 32 x chunk: one buffer per source channel
+    std::vector<float> mixScratch_;   // 2 x chunk: stereo mix L, R
     int chunk_ = 0;
     float currentGain_ = 1.0f;        // smoothed gain (audio thread)
     std::array<float, kMaxSourceChannels> meterHold_{};

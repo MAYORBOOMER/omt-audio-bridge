@@ -51,7 +51,7 @@ constexpr double kRate = 48000.0;
 constexpr int kBlock = 512;
 
 // Parameter IDs (mirror of receive_ids.h; the test only sees the binary).
-enum : ParamID { kGain = 0, kMute = 1, kLatency = 2, kBypass = 3, kInsertMode = 10, kChannelCount = 11, kSrcL = 12, kSrcR = 13, kLayout = 20, kFirst = 21 };
+enum : ParamID { kGain = 0, kMute = 1, kLatency = 2, kBypass = 3, kInsertMode = 10, kChannelCount = 11, kSrcL = 12, kSrcR = 13, kLayoutOld = 20, kFirst = 21, kMultiMix = 22 };
 double listNorm(int idx, int count) { return count <= 1 ? 0.0 : double(idx) / (count - 1); }
 
 /// Records messages sent by a component (stands in for the controller).
@@ -63,7 +63,7 @@ public:
         if (!m || std::strcmp(m->getMessageID(), "OMTR_Status") != 0) return kResultFalse;
         IAttributeList* a = m->getAttributes();
         int64 v = 0;
-        for (const char* k : {"hasSource", "state", "channels", "users", "aligned", "offline", "meterCount", "underruns", "backendOk"})
+        for (const char* k : {"hasSource", "state", "channels", "users", "aligned", "offline", "prefetch", "meterCount", "underruns", "backendOk"})
             if (a->getInt(k, v) == kResultOk) ints[k] = v;
         double d = 0;
         for (const char* k : {"buffered", "target", "srcRate"})
@@ -176,7 +176,7 @@ struct Instance {
         comp->setActive(false);
     }
 
-    void process(int n, float inputValue = 0.0f) {
+    void process(int n, float inputValue = 0.0f, int32 mode = kRealtime) {
         for (auto& b : inBufs) std::fill(b.begin(), b.begin() + n, inputValue);
         ProcessContext ctx{};
         ctx.state = ProcessContext::kPlaying | ProcessContext::kContTimeValid;
@@ -184,7 +184,7 @@ struct Instance {
         ctx.projectTimeSamples = pos;
         ctx.continousTimeSamples = pos;
         ProcessData d{};
-        d.processMode = kRealtime;
+        d.processMode = mode;
         d.symbolicSampleSize = kSample32;
         d.numSamples = n;
         d.numInputs = static_cast<int32>(ins.size());
@@ -375,22 +375,147 @@ int main(int argc, char** argv) {
     C.poll();
     CHECK(C.spy.ints["hasSource"] == 1, "restored instance reconnected to the source");
 
-    std::printf("Offline render:\n");
-    C.start(kOffline);
-    C.process(kBlock);
+    std::printf("Offline / prefetch status, live (no reopen, no setupProcessing):\n");
+    C.start(kRealtime);
+    C.process(kBlock, 0.0f, kOffline);
     C.poll();
-    CHECK(C.spy.ints["offline"] == 1, "status reports offline processing (UI shows the warning)");
+    CHECK(C.spy.ints["offline"] == 1 && C.spy.ints["prefetch"] == 0, "kOffline -> offline warning");
+    C.process(kBlock, 0.0f, kPrefetch);
+    C.poll();
+    CHECK(C.spy.ints["offline"] == 0 && C.spy.ints["prefetch"] == 1, "kPrefetch -> prefetch note, no offline warning");
+    C.process(kBlock, 0.0f, kRealtime);
+    C.poll();
+    CHECK(C.spy.ints["offline"] == 0 && C.spy.ints["prefetch"] == 0, "back to kRealtime -> neither");
     C.stop();
     C.destroy();
 
-    std::printf("Multi layout change (32 x mono, first channel 3):\n");
+    std::printf("Multi: fixed 16 x stereo buses, First channel / Stereo mix only rename:\n");
     M.stop();
-    M.message("OMTR_Config", {}, {{"layout", listNorm(1, 7)}, {"first", listNorm(2, 32)}});
-    CHECK(M.comp->getBusCount(kAudio, kOutput) == 32, "32 output buses after layout change");
-    BusInfo bi{};
-    M.comp->getBusInfo(kAudio, kOutput, 0, bi);
-    const std::string busName = StringConvert::convert(bi.name);
-    CHECK(bi.channelCount == 1 && busName == "OMT 3", "bus 1 is mono and named \"%s\"", busName.c_str());
+    auto busInfo = [&](int b) {
+        BusInfo bi{};
+        M.comp->getBusInfo(kAudio, kOutput, b, bi);
+        return std::make_pair(StringConvert::convert(bi.name), int(bi.channelCount));
+    };
+    M.message("OMTR_Config", {}, {{"layout", listNorm(1, 7)}, {"first", listNorm(2, 32)}});  // old "layout": ignored
+    CHECK(M.comp->getBusCount(kAudio, kOutput) == 16, "still 16 output buses (old \"layout\" attribute ignored)");
+    CHECK(busInfo(0).first == "OMT 3-4" && busInfo(0).second == 2 && busInfo(1).first == "OMT 5-6",
+          "first channel 3: bus 1 \"%s\", bus 2 \"%s\" (stereo)", busInfo(0).first.c_str(), busInfo(1).first.c_str());
+    M.message("OMTR_Config", {}, {{"mix", listNorm(1, 3)}});
+    CHECK(M.comp->getBusCount(kAudio, kOutput) == 16 && busInfo(0).first == "OMT Mix (all ch)" && busInfo(1).first == "OMT 5-6",
+          "stereo mix on: bus 1 \"%s\", bus 2 \"%s\"", busInfo(0).first.c_str(), busInfo(1).first.c_str());
+    {
+        SpeakerArrangement outs[32];
+        for (auto& o : outs) o = SpeakerArr::kMono;
+        CHECK(M.proc->setBusArrangements(nullptr, 0, outs, 32) != kResultOk, "host request for 32 x mono refused");
+        for (auto& o : outs) o = SpeakerArr::kStereo;
+        CHECK(M.proc->setBusArrangements(nullptr, 0, outs, 16) == kResultOk, "16 x stereo accepted");
+    }
+
+    std::printf("Stereo mix (all channels), 8-channel source, gain 0 dB:\n");
+    {
+        Instance P, Q;
+        P.create(factory, insertId);
+        Q.create(factory, insertId);
+        P.setSource(src8);
+        Q.setSource(src8);
+        P.setParam(kChannelCount, listNorm(2, 4));  // pairs
+        Q.setParam(kChannelCount, listNorm(3, 4));  // centre
+        P.start();
+        Q.start();
+        M.start();  // mix pairs on bus 1, first channel 3
+        P.pos = Q.pos = M.pos;  // one host timeline for every track, as in a DAW
+        std::vector<float> pl, pr, ql, qr, m0, m1, m2, m3;
+        auto t1 = std::chrono::steady_clock::now();
+        const int blocks = int(2.0 * kRate / kBlock);
+        for (int i = 0; i < blocks; ++i) {
+            P.process(kBlock); Q.process(kBlock); M.process(kBlock);
+            if (i >= blocks - int(kRate / kBlock)) {
+                pl.insert(pl.end(), P.outBufs[0].begin(), P.outBufs[0].end());
+                pr.insert(pr.end(), P.outBufs[1].begin(), P.outBufs[1].end());
+                ql.insert(ql.end(), Q.outBufs[0].begin(), Q.outBufs[0].end());
+                qr.insert(qr.end(), Q.outBufs[1].begin(), Q.outBufs[1].end());
+                m0.insert(m0.end(), M.outBufs[0].begin(), M.outBufs[0].end());
+                m1.insert(m1.end(), M.outBufs[1].begin(), M.outBufs[1].end());
+                m2.insert(m2.end(), M.outBufs[2].begin(), M.outBufs[2].end());
+                m3.insert(m3.end(), M.outBufs[3].begin(), M.outBufs[3].end());
+            }
+            std::this_thread::sleep_until(t1 + std::chrono::microseconds(int64_t((i + 1) * kBlock * 1e6 / kRate)));
+        }
+        // The engine restarted after an idle pause, so the core's clock
+        // correction may still run the stream up to ~0.5 % fast (known core
+        // issue, Chat 1 round 3): look for each tone within +-0.6 %.
+        auto near = [](const std::vector<float>& x, double f) {
+            double best = 0;
+            for (double k = -0.006; k <= 0.0061; k += 0.0002) best = std::max(best, tone(x, f * (1 + k)));
+            return best;
+        };
+        auto has = [&](const std::vector<float>& x, std::initializer_list<int> chans) {
+            for (int c : chans) if (std::fabs(near(x, 220.0 * c) - 0.25) > 0.03) return false;
+            return true;
+        };
+        auto lacks = [&](const std::vector<float>& x, std::initializer_list<int> chans) {
+            for (int c : chans) if (near(x, 220.0 * c) > 0.01) return false;
+            return true;
+        };
+        CHECK(has(pl, {1, 3, 5, 7}) && lacks(pl, {2, 4, 6, 8}), "Receive pairs: L = ch 1+3+5+7, each at %.3f", near(pl, 220));
+        CHECK(has(pr, {2, 4, 6, 8}) && lacks(pr, {1, 3, 5, 7}), "Receive pairs: R = ch 2+4+6+8, each at %.3f", near(pr, 440));
+        CHECK(has(ql, {1, 2, 3, 4, 5, 6, 7, 8}) && has(qr, {1, 2, 3, 4, 5, 6, 7, 8}),
+              "Receive centre: L and R = all 8 channels at unity (%.3f / %.3f)", near(ql, 1760), near(qr, 1760));
+        double peak = 0;
+        for (float v : ql) peak = std::max(peak, double(std::fabs(v)));
+        CHECK(peak > 1.0, "no hidden attenuation: the 8-channel sum peaks at %.2f (> 0 dBFS, shown by the meter)", peak);
+        CHECK(has(m0, {1, 3, 5, 7}) && has(m1, {2, 4, 6, 8}), "Multi bus 1 = stereo mix (pairs)");
+        CHECK(has(m2, {5}) && lacks(m2, {1, 3}) && has(m3, {6}), "Multi bus 2 = ch 5-6 (first channel 3)");
+        P.poll();
+        CHECK(P.spy.ints["meterCount"] == 2 && P.spy.meters[0] > 0.9f, "Receive meters show the mix (%.2f)", P.spy.meters[0]);
+        P.stop(); Q.stop(); M.stop();
+        P.destroy(); Q.destroy();
+    }
+
+    std::printf("Old project states (version 1):\n");
+    {
+        auto v1 = [](int variant, std::vector<std::pair<uint32, double>> params) {
+            auto* s = new MemoryStream;
+            auto w32 = [&](int32 v) { s->write(&v, 4, nullptr); };
+            w32(0x524D544F); w32(1); w32(variant); w32(int32(params.size()));
+            for (auto& [id, v] : params) { s->write(&id, 4, nullptr); s->write(&v, 8, nullptr); }
+            w32(0);
+            s->seek(0, IBStream::kIBSeekSet, nullptr);
+            return owned(s);
+        };
+        Instance R;
+        R.create(factory, insertId);
+        auto st1 = v1(0, {{kChannelCount, 1.0}});  // "2 (stereo)" in a 2-entry list
+        CHECK(R.comp->setState(st1) == kResultOk, "Insert v1 state loads");
+        st1->seek(0, IBStream::kIBSeekSet, nullptr);
+        R.ctrl->setComponentState(st1);
+        CHECK(std::fabs(R.ctrl->getParamNormalized(kChannelCount) - listNorm(1, 4)) < 1e-9,
+              "v1 \"2 (stereo)\" stays 2 (stereo) in the 4-entry list (%.3f)", R.ctrl->getParamNormalized(kChannelCount));
+        R.destroy();
+
+        Instance S;
+        S.create(factory, multiId);
+        auto st2 = v1(1, {{kLayoutOld, 1.0}, {kFirst, listNorm(4, 32)}});  // old 32 x mono, first channel 5
+        CHECK(S.comp->setState(st2) == kResultOk, "Multi v1 state with the removed Outputs (ID 20) loads");
+        st2->seek(0, IBStream::kIBSeekSet, nullptr);
+        S.ctrl->setComponentState(st2);
+        BusInfo bi{};
+        S.comp->getBusInfo(kAudio, kOutput, 0, bi);
+        CHECK(S.comp->getBusCount(kAudio, kOutput) == 16 && StringConvert::convert(bi.name) == "OMT 5-6" &&
+                  [&] {
+                      for (int32 i = 0; i < S.ctrl->getParameterCount(); ++i) {
+                          ParameterInfo pi{};
+                          S.ctrl->getParameterInfo(i, pi);
+                          if (pi.id == kLayoutOld) return false;
+                      }
+                      return S.ctrl->getParameterCount() == 5;
+                  }(),
+              "16 stereo buses, bus 1 \"%s\", ID 20 ignored, 5 parameters", StringConvert::convert(bi.name).c_str());
+        MemoryStream out;
+        S.comp->getState(&out);
+        CHECK(out.getSize() > 0, "saved again as version 2 (%lld bytes)", (long long)out.getSize());
+        S.destroy();
+    }
 
     std::printf("Source switching while the audio thread runs:\n");
     {

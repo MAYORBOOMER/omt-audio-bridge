@@ -8,7 +8,11 @@ Envía el audio de una pista o de la mezcla como fuente OMT. Viene dentro del m�
 | Dark | Light |
 |---|---|
 | ![Shared source, dark](docs/omt_send_shared.png) | ![Shared source, light](docs/omt_send_shared_light.png) |
-| ![Master with 32 channels, dark](docs/omt_send_master32.png) | ![Independent track, light](docs/omt_send_track_light.png) |
+| ![Master with 32 channels, dark](docs/omt_send_master32.png) | ![Independent track, light, Spanish](docs/omt_send_track_es_light.png) |
+
+The sun / moon button switches the theme. The menu next to it chooses the language (*Auto*, *English*, *Español*) of all the plugins; *Auto* follows the operating system. See [plugins/common](../common/README.md) to add a language. / El menú de al lado elige el idioma de todos los plugins.
+
+**Values / Valores:** double-click a number to type it; double-click or Alt+click a slider to return to its default. / Doble clic en el número para escribirlo; doble clic o Alt+clic en el control para volver al valor por defecto.
 
 It is an insert effect (`Fx|Network`), 1 to 32 channels. **The track audio is never changed** (bit-exact, 32 and 64 bit, no added latency): level, mute and bypass only affect what is sent.
 

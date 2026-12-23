@@ -40,13 +40,38 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamBypass = 3,       // Insert only: host bypass (track audio passes unchanged)
     // Insert variant (mode B)
     kParamInsertMode = 10,  // 0 = replace track audio, 1 = mix with track audio
-    kParamChannelCount = 11,// 0 = 1 channel (mono source), 1 = 2 channels
+    kParamChannelCount = 11,// "Channels", see ChannelMode (1 ch, 2 ch, stereo mix pairs, stereo mix centre)
     kParamSourceLeft = 12,  // source channel 1..32 -> output L (or mono)
     kParamSourceRight = 13, // source channel 1..32 -> output R
-    // Multi variant (mode A)
-    kParamLayout = 20,      // output bus layout (see kLayouts)
-    kParamFirstChannel = 21 // first source channel 1..32 mapped to bus 1
+    // Multi variant (mode A): always 16 stereo output buses (32 channels)
+    kParamLayoutReserved = 20,  // was "Output layout" (removed 2026-12-23). Reserved: never reuse;
+                                // ignored when old project states are loaded.
+    kParamFirstChannel = 21,    // first source channel 1..32 mapped to bus 1
+    kParamMultiMix = 22         // "Stereo mix": off / pairs / mono centre on bus 1, see MultiMix
 };
+
+/// Values of kParamChannelCount (Insert). New values are appended at the end.
+enum ChannelMode : int {
+    kChannelsMono = 0,        // 1 source channel to L and R
+    kChannelsStereo = 1,      // 2 source channels: L/M -> L, R -> R
+    kChannelsMixPairs = 2,    // all channels: odd -> L, even -> R (unity, no hidden attenuation)
+    kChannelsMixCenter = 3,   // all channels: each to L and R (unity)
+    kNumChannelModes = 4
+};
+/// Number of entries the list had before a state version (for loading old projects).
+constexpr int kChannelModesV1 = 2;
+
+/// Values of kParamMultiMix (Multi).
+enum MultiMix : int {
+    kMultiMixOff = 0,      // every bus carries its own channels
+    kMultiMixPairs = 1,    // bus 1 = all channels, odd -> L, even -> R; buses 2-16 unchanged
+    kMultiMixCenter = 2,   // bus 1 = all channels, each to L and R; buses 2-16 unchanged
+    kNumMultiMix = 3
+};
+
+/// Multi variant: fixed output buses (coordinator decision, 2026-12-23).
+constexpr int kMultiBuses = 16;
+constexpr int kMultiBusWidth = 2;
 
 constexpr double kGainMinDb = -60.0;
 constexpr double kGainMaxDb = 12.0;
@@ -78,30 +103,11 @@ inline double listNormFromIndex(int index, int count) {
     return clamp01(static_cast<double>(index) / (count - 1));
 }
 
-// ------------------------------------------------------------------ layouts --
-/// Output bus layouts of the Multi variant. Bus b (0-based) carries source
-/// channels firstChannel + b*width ... (+width-1). Index 0 is the default.
-struct Layout {
-    const char* name;
-    int buses;
-    int width;  // 1 = mono, 2 = stereo
-};
-constexpr Layout kLayouts[] = {
-    {"16 x Stereo (32 ch)", 16, 2},
-    {"32 x Mono (32 ch)", 32, 1},
-    {"8 x Stereo (16 ch)", 8, 2},
-    {"16 x Mono (16 ch)", 16, 1},
-    {"4 x Stereo (8 ch)", 4, 2},
-    {"8 x Mono (8 ch)", 8, 1},
-    {"1 x Stereo (2 ch)", 1, 2},
-};
-constexpr int kNumLayouts = static_cast<int>(sizeof(kLayouts) / sizeof(kLayouts[0]));
-
 inline double defaultNorm(Steinberg::Vst::ParamID id) {
     switch (id) {
         case kParamGain: return gainNormFromDb(0.0);
         case kParamLatency: return latencyNormFromMs(kLatencyDefaultMs);
-        case kParamChannelCount: return 1.0;  // 2 channels
+        case kParamChannelCount: return listNormFromIndex(kChannelsStereo, kNumChannelModes);
         case kParamSourceLeft: return listNormFromIndex(0, kMaxSourceChannels);
         case kParamSourceRight: return listNormFromIndex(1, kMaxSourceChannels);
         default: return 0.0;
@@ -111,7 +117,7 @@ inline double defaultNorm(Steinberg::Vst::ParamID id) {
 // ----------------------------------------------------------------- messages --
 // Controller <-> processor (IConnectionPoint). All on the UI thread.
 constexpr const char* kMsgSetSource = "OMTR_SetSource";  // ctrl->proc  attr "source" (string)
-constexpr const char* kMsgConfig = "OMTR_Config";        // ctrl->proc  attrs "latency", "layout", "first" (float, normalized)
+constexpr const char* kMsgConfig = "OMTR_Config";        // ctrl->proc  attrs "latency", "first", "mix" (float, normalized)
 constexpr const char* kMsgPoll = "OMTR_Poll";            // ctrl->proc  asks for kMsgStatus
 constexpr const char* kMsgStatus = "OMTR_Status";        // proc->ctrl  status + meters (see ReceiveStatusMsg)
 constexpr const char* kMsgSource = "OMTR_Source";        // proc->ctrl  attr "source" (after setState)

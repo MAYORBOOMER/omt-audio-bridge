@@ -17,6 +17,9 @@ namespace omtsend {
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
+static_assert(int(kChFree) == int(omtui::kChFree) && int(kChMine) == int(omtui::kChMine) &&
+              int(kChOther) == int(omtui::kChOther) && int(kChOverlap) == int(omtui::kChOverlap));
+
 namespace {
 
 std::atomic<int> gLastTheme{0};         // dark by default; new instances use the last one chosen

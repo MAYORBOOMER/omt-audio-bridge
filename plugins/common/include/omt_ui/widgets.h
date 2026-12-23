@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// OMT Send - custom VSTGUI views. Font, slider, meter and theme button are the
-// ones of OMT Receive (plugins/receive/source/receive_editor.cpp), so both
-// plugins look the same. Colours come from receive_theme.h, shared by both.
+// OMT Audio Bridge - custom VSTGUI views shared by the three plugins. They
+// read the active theme through a pointer owned by the editor, so a theme
+// change is just a redraw.
 #pragma once
 
 #include <algorithm>
@@ -10,21 +10,30 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include "receive_theme.h"
-#include "send_ids.h"
+#include "omt_ui/strings.h"
+#include "omt_ui/theme.h"
+#include "vstgui/lib/cbitmap.h"
 #include "vstgui/lib/cdrawcontext.h"
+#include "vstgui/lib/cdrawmethods.h"
 #include "vstgui/lib/cgradient.h"
 #include "vstgui/lib/cgraphicspath.h"
 #include "vstgui/lib/controls/ccontrol.h"
+#include "vstgui/lib/controls/coptionmenu.h"
 #include "vstgui/lib/controls/cslider.h"
+#include "vstgui/lib/controls/ctextedit.h"
 #include "vstgui/lib/events.h"
 
-namespace omtsend {
+namespace omtui {
 
 using namespace VSTGUI;
-using omtreceive::Theme;
+
+constexpr int kMaxCh = 32;  // channels of an OMT source
+
+/// Who fills a channel of the source, for ChannelMapView.
+enum ChannelUse : unsigned char { kChFree = 0, kChMine = 1, kChOther = 2, kChOverlap = 3 };
 
 inline SharedPointer<CFontDesc> font(double size, int32_t style = 0) {
     return makeOwned<CFontDesc>(kSystemFont->getName(), size, style);
@@ -171,6 +180,21 @@ public:
     ThemedSlider(const CRect& r, IControlListener* l, int32_t tag, const Theme* const* theme)
         : CSlider(r, l, tag, 0, static_cast<int32_t>(r.getWidth()), nullptr, nullptr), theme_(theme) {}
 
+    /// Double click or Alt+click: back to getDefaultValue().
+    void onMouseDownEvent(MouseDownEvent& event) override {
+        if (event.buttonState.isLeft() && (event.clickCount == 2 || event.modifiers.has(ModifierKey::Alt))) {
+            beginEdit();
+            setValue(getDefaultValue());
+            valueChanged();
+            endEdit();
+            invalid();
+            event.consumed = true;
+            event.ignoreFollowUpMoveAndUpEvents(true);
+            return;
+        }
+        CSlider::onMouseDownEvent(event);
+    }
+
     void draw(CDrawContext* ctx) override {
         const Theme& t = **theme_;
         ctx->setDrawMode(kAntiAliasing | kNonIntegralMode);
@@ -249,7 +273,7 @@ public:
         if (count_ <= 0) {
             ctx->setFontColor(t.meterLabel);
             ctx->setFont(fontSmall());
-            ctx->drawString("No meters", r, kCenterText);
+            ctx->drawString(tr(Str::no_meters), r, kCenterText);
             setDirty(false);
             return;
         }
@@ -308,6 +332,116 @@ private:
     std::vector<std::string> labels_;
 };
 
+/// Drop-down menu that fills its whole field: the arrow is part of the view, so
+/// a click on it opens the menu too. The text stops before the arrow.
+class ThemedMenu : public COptionMenu {
+public:
+    static constexpr double kArrowWidth = 28, kTextInset = 10;
+
+    ThemedMenu(const CRect& r, IControlListener* l, int32_t tag, const Theme* const* theme)
+        : COptionMenu(r, l, tag), theme_(theme) {}
+
+    /// Room for the text of an entry.
+    double textWidth() const { return getWidth() - kTextInset - kArrowWidth; }
+
+    void draw(CDrawContext* ctx) override {
+        const Theme& t = **theme_;
+        const CRect r = getViewSize();
+        ctx->setDrawMode(kAntiAliasing | kNonIntegralMode);
+        fillRound(ctx, r, 6, t.field, t.fieldBorder);
+        chevron(ctx, r, t.chevron);
+        if (CMenuItem* item = getCurrent()) {
+            const CRect text(r.left + kTextInset, r.top, r.right - kArrowWidth, r.bottom);
+            const UTF8String shown =
+                CDrawMethods::createTruncatedText(CDrawMethods::kTextTruncateTail, item->getTitle(), getFont(), text.getWidth());
+            ctx->setFont(getFont());
+            ctx->setFontColor(getFontColor());
+            ctx->drawString((shown.empty() ? item->getTitle() : shown).getPlatformString(), text, kLeftText);
+        }
+        setDirty(false);
+    }
+
+private:
+    const Theme* const* theme_;
+};
+
+/// A number that is read as text ("-6.0 dB") and typed as a number: a double
+/// click opens the edition. The listener is called only if the text changed.
+class ValueEdit : public CTextEdit {
+public:
+    ValueEdit(const CRect& r, IControlListener* l, int32_t tag) : CTextEdit(r, l, tag, "") {
+        setStyle(static_cast<int32_t>(CParamDisplay::kNoFrame) | static_cast<int32_t>(CTextEdit::kDoubleClickStyle));
+        setTransparency(true);
+        setHoriAlign(kLeftText);
+        setFont(fontSmall());
+    }
+
+    bool isEditing() const { return editing_; }
+    /// `shown` is the formatted text, `typed` what the user starts from.
+    void setValueText(const std::string& shown, const std::string& typed) {
+        if (editing_) return;
+        shown_ = shown;
+        typed_ = typed;
+        setText(shown_.c_str());
+    }
+
+    void takeFocus() override {
+        if (!editing_) {
+            setText(typed_.c_str());  // before `editing_`: valueChanged() must see an edition
+            editing_ = true;
+        }
+        CTextEdit::takeFocus();
+    }
+    void looseFocus() override {
+        CBaseObjectGuard guard(this);
+        CTextEdit::looseFocus();  // reports the text with valueChanged()
+        editing_ = false;
+        setText(shown_.c_str());          // the editor shows the new value on its next update
+    }
+    void valueChanged() override {
+        if (editing_ && getText().getString() != typed_) CTextEdit::valueChanged();
+    }
+
+private:
+    std::string shown_, typed_;
+    bool editing_ = false;
+};
+
+/// The author's mark: badge and name. `badge` comes from authorBadge() and can
+/// be null; then only the name is drawn.
+class AuthorMarkView : public CView {
+public:
+    static constexpr double kBadge = 46;
+
+    AuthorMarkView(const CRect& r, SharedPointer<CBitmap> badge, const Theme* const* theme)
+        : CView(r), badge_(std::move(badge)), theme_(theme) {
+        setMouseEnabled(false);
+    }
+
+    void draw(CDrawContext* ctx) override {
+        const CRect r = getViewSize();
+        ctx->setDrawMode(kAntiAliasing | kNonIntegralMode);
+        double textRight = r.right;
+        if (badge_) {
+            const double top = std::floor(r.getCenter().y - kBadge / 2);
+            badge_->draw(ctx, CRect(r.right - kBadge, top, r.right, top + kBadge));
+            textRight -= kBadge + 10;
+        }
+        ctx->setFont(fontAuthor());
+        ctx->setFontColor((*theme_)->dim);
+        ctx->drawString("MAYOR BOOMER", CRect(r.left, r.top, textRight, r.bottom), kRightText);
+        setDirty(false);
+    }
+
+private:
+    static const SharedPointer<CFontDesc>& fontAuthor() { static auto f = font(12, kBoldFace); return f; }
+    SharedPointer<CBitmap> badge_;
+    const Theme* const* theme_;
+};
+
+/// Badge embedded in the binary (resources/mayor_boomer_*.png).
+SharedPointer<CBitmap> authorBadge();
+
 /// The 32 channels of the OMT source: who fills each one. In shared mode a
 /// click chooses this track's first channel.
 class ChannelMapView : public CControl {
@@ -362,4 +496,4 @@ private:
     bool clickable_ = false;
 };
 
-}  // namespace omtsend
+}  // namespace omtui

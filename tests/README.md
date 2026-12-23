@@ -1,0 +1,35 @@
+# Pruebas y herramientas / Tests and tools
+
+## Uso rápido (Windows, doble clic, en orden)
+
+| Archivo | Qué hace | Log |
+|---|---|---|
+| `1 - Build release.bat` | Compila con VS 2022, corre `ctest`, deja el paquete en `out\` | `build\logs\build.log` |
+| `2 - Validate plugin.bat` | Validador del SDK (extendido) y pluginval nivel 8 (lo descarga la primera vez) | `build\logs\validate.log` |
+| `3 - Smoke test libomt.bat` | Núcleo contra libomt real: un proceso, dos procesos, 44.1/48/96 kHz, 32 canales, deriva. Unos 8 min; con `-Quick`, 2 min | `build\logs\smoke.log` |
+| `4 - Receive from OBS.bat` | Recibe 60 s de OBS (o de la fuente que se pase como argumento) | `build\logs\obs.log`, `obs.wav` |
+| `5 - Test source 8ch.bat` | Publica "OMT Test 8ch" hasta cerrar la ventana | |
+
+Requisitos: Visual Studio 2022 con "Desarrollo para el escritorio con C++" (incluye CMake).
+
+## Herramientas (`build\tools\Release`)
+
+- **omt_testgen**: el canal *c* lleva un tono de 220·*c* Hz y, en cada segundo exacto UTC, un pulso de 0,25 ms.
+- **omt_probe**: simula una tarjeta de audio, recibe con el núcleo y mide cada segundo. Código de salida: 0 pasa, 1 falla, 2 argumentos, 3 fuente o libomt no disponible. Opciones con `--help`.
+
+| Columna | Significado |
+|---|---|
+| latency | De extremo a extremo, por el pulso. Ambigua sobre 1 s. Entre dos PCs exige relojes sincronizados (NTP): el error entre relojes se suma |
+| speed ppm | Velocidad de reproducción medida en el tono. 1000 ppm = 1,7 centésimas de semitono |
+| drift ppm | Corrección que informa el núcleo |
+| gap err | Muestras entre pulsos menos un segundo |
+| breaks | Discontinuidades de la onda (clics, cortes) |
+| [probe late] | El PC atrasó a la sonda: ese segundo no es culpa del núcleo |
+
+## Automatización
+
+`tests/ci/build.yml` (copiar a `.github/workflows/build.yml` para activarlo) compila, prueba, valida y empaqueta en Windows. macOS solo corre a mano (fase 2). Un tag `v*` crea un release en borrador.
+Instalador: `tests/installer` (`Install.bat` dentro del zip, y Inno Setup en CI).
+Plan manual con OBS, vMix y REAPER: `PLAN_DE_PRUEBAS.md`.
+
+*English: run the numbered .bat files in order; logs go to `build\logs`. `omt_testgen` publishes a tone/pulse source and `omt_probe` measures any OMT source; see `--help`.*

@@ -143,6 +143,7 @@ bool EditorBase::createFrame() {
     if (!getController() || frame) return false;
     reloadLanguagePreference();  // another program may have changed it
     frame = new CFrame(CRect(0, 0, kWidth, kHeight), this);
+    frame->enableTooltips(true);  // off by default in VSTGUI
     build();
     return true;
 }
@@ -183,6 +184,7 @@ void EditorBase::build() {
     activeTheme_ = &theme();
     statusKind_ = StatusKind::Neutral;
     noticeKind_ = NoticeKind::None;
+    for (std::string& t : statusTooltip_) t.clear();
     background_ = new BackgroundView(CRect(0, 0, kWidth, kHeight), &activeTheme_);
     frame->addView(background_);
 
@@ -462,6 +464,17 @@ void EditorBase::setNotice(NoticeKind kind, const std::string& text) {
         applyTheme();
     }
     notice_->setText(text.c_str());
+}
+
+void EditorBase::setStatusTooltip(int line, const char* text) {
+    const auto i = static_cast<size_t>(line);
+    std::string t = text ? text : "";
+    if (t == statusTooltip_[i]) return;
+    statusTooltip_[i] = t;
+    // VSTGUI breaks tooltips at a backslash followed by "n", not at a newline.
+    for (size_t p = 0; (p = t.find('\n', p)) != std::string::npos; p += 2) t.replace(p, 1, "\\n");
+    status_[i]->setTooltipText(t.empty() ? nullptr : t.c_str());
+    status_[i]->setMouseEnabled(!t.empty());  // tooltips only work on views that see the mouse
 }
 
 void EditorBase::setEnabled(CView* view, bool enabled) {

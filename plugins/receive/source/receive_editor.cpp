@@ -225,6 +225,7 @@ void ReceiveEditor::updateStatusAndNotice() {
         if (s.offline) notice = tr(Str::rx_warn_offline);
     }
     setStatus(kind, l1, l2, l3);
+    setStatusTooltip(2, s.valid && s.hasSource ? tr(Str::rx_shared_tooltip) : nullptr);
     if (!notice.empty())
         setNotice(NoticeKind::Warning, notice);
     else if (s.valid && s.prefetch)  // REAPER anticipative FX, track not monitored: informative only

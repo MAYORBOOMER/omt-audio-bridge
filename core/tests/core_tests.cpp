@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "backend/source_identity.h"
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
 
@@ -364,9 +365,16 @@ static void runHost(double rate, double seconds, std::vector<SimTrack>& tracks,
         const int64_t now = static_cast<int64_t>(el * rate);
         const bool stopped = stoppedAt && stoppedAt(el);
         ++rot;
-        for (size_t k = 0; k < tracks.size(); ++k) {
-            SimTrack& tr = tracks[(k + rot) % tracks.size()];
-            while (tr.rendered <= now + static_cast<int64_t>(tr.aheadSec * rate)) {
+        // One block per due track per round, like a DAW finishing a processing
+        // cycle on every track before the next one. (Running all the due blocks
+        // of one track first broke that rule when the test fell behind on a
+        // loaded CPU: it is the rule processing-order alignment relies on.)
+        for (bool any = true; any;) {
+            any = false;
+            for (size_t k = 0; k < tracks.size(); ++k) {
+                SimTrack& tr = tracks[(k + rot) % tracks.size()];
+                if (tr.rendered > now + static_cast<int64_t>(tr.aheadSec * rate)) continue;
+                any = true;
                 if (!stopped) {
                     const int64_t j = jump ? jump(tr.T) : tr.T;
                     if (j != tr.T) { tr.T = j; ++tr.pass; }
@@ -823,21 +831,28 @@ static void testSampleRateConversionReceive() {
 // A program is reopened and OMT still announces its old ports: the receiver
 // reaches another source with audio, or nobody. It must never deliver the
 // other source's audio and must find the right one by itself.
-static void testStalePort(bool otherAnswers) {
-    std::printf("[stale port: %s]\n", otherAnswers ? "another source with audio answers twice" : "nobody answers the first time");
+static void testStalePort(bool otherAnswers, int times = 2) {
+    if (!otherAnswers) times = 1;
+    std::printf("[stale port: %s]\n", otherAnswers ? (times > 6 ? "another source with audio answers 7 times (more than the old 6-try limit)"
+                                                                : "another source with audio answers twice")
+                                                   : "nobody answers the first time");
     const double host = 48000;
     const int block = 256;
     auto good = SenderHandle::acquire("Right", 1), other = SenderHandle::acquire("Other", 1);
     good->prepare(host, block);
     other->prepare(host, block);
     runRealtime(host, block, 0.2, [&](int) {});
-    mock::misrouteReceivers(otherAnswers ? "MOCK (Other)" : "", otherAnswers ? 2 : 1);
+    mock::misrouteReceivers(otherAnswers ? "MOCK (Other)" : "", times);
     auto rcv = ReceiverHandle::acquire("MOCK (Right)");
     rcv->prepare(host, block);
     std::vector<float> a(block), b(block), out(block), rec;
     int64_t n = 0;
     double firstAudio = -1;
-    runRealtime(host, block, otherAnswers ? 3.0 : 5.5, [&](int) {
+    // Back-off while another source answers: 0.2, 0.4, 0.8, 1.6, then 3 s.
+    double expectSec = 0;
+    for (int k = 1; k <= times && otherAnswers; ++k) expectSec += std::min(200 << std::min(k - 1, 4), 3000) / 1000.0;
+    const double runSec = otherAnswers ? std::max(3.0, expectSec + 2.0) : 5.5;
+    runRealtime(host, block, runSec, [&](int) {
         for (int i = 0; i < block; ++i) {
             a[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * double(n + i) / host));
             b[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 1000.0 * double(n + i) / host));
@@ -865,21 +880,132 @@ static void testStalePort(bool otherAnswers) {
     CHECK(rcv->status().state == ConnectionState::Connected && std::abs(estimateFreq(tail, host) - 440.0) < 2.0 && rms(tail) > 0.15,
           "right source not received");
     CHECK(wrong < 0.002, "audio of another source delivered (%.5f)", wrong);
-    CHECK(firstAudio > 0 && firstAudio < (otherAnswers ? 1.5 : 4.0), "too slow: %.2f s", firstAudio);
+    CHECK(firstAudio > 0 && firstAudio < (otherAnswers ? expectSec + 1.0 : 4.0), "too slow: %.2f s", firstAudio);
+    if (otherAnswers)
+        CHECK(rcv->status().identityMismatches == static_cast<uint64_t>(times), "identityMismatches %llu, expected %d",
+              (unsigned long long)rcv->status().identityMismatches, times);
+}
+
+// Identity tags written by our senders and how receivers judge them.
+static void testIdentityTags() {
+    std::printf("[source identity tags]\n");
+    using detail::checkSourceIdentity;
+    using detail::sourceIdentityTags;
+    using detail::PeerIdentity;
+    const std::string full = "STUDIO-PC (Mix)";
+    const std::string v = std::string("0.1.0") + sourceIdentityTags(full);
+    std::printf("  version text: %s\n", v.c_str());
+    CHECK(v.find("; name=") != std::string::npos && v.find("; source=") > v.find("; name="), "tag order");
+    CHECK(checkSourceIdentity(v, full) == PeerIdentity::Ok, "same source");
+    CHECK(checkSourceIdentity(v, "studio-pc (Mix)") == PeerIdentity::Ok, "host written in another case");
+    CHECK(checkSourceIdentity(v, "STUDIO-PC.local (MIX)") == PeerIdentity::Ok, "host alias / name case");
+    CHECK(checkSourceIdentity(v, "STUDIO-PC (Track 21)") == PeerIdentity::Wrong, "another source of the host");
+    CHECK(checkSourceIdentity(v, "STUDIO-PC (Mix 2)") == PeerIdentity::Wrong, "renamed source");
+    CHECK(checkSourceIdentity("31.0.0", full) == PeerIdentity::Ok, "sender without tag (OBS, vMix) must pass");
+    CHECK(checkSourceIdentity("", full) == PeerIdentity::Ok, "empty version must pass");
+    CHECK(checkSourceIdentity(v, "omt://192.168.1.20:6400") == PeerIdentity::Ok, "omt:// addresses are not checked");
+    const std::string acc = "PC (Fase ñ y acción)";
+    CHECK(checkSourceIdentity("0.1.0" + sourceIdentityTags(acc), acc) == PeerIdentity::Ok, "non-ASCII name");
+    // Builds of round 2 of Chat 4 wrote only "; source=<hash of the exact full name>"
+    // and compared from "; source=" to the end of the text.
+    const std::string legacyTag = sourceIdentityTags(full).substr(sourceIdentityTags(full).find("; source="));
+    const std::string legacy = "0.1.0" + legacyTag;
+    CHECK(checkSourceIdentity(legacy, full) == PeerIdentity::Ok, "legacy tag, same source");
+    CHECK(checkSourceIdentity(legacy, "STUDIO-PC (Track 21)") == PeerIdentity::Wrong, "legacy tag, other source");
+    CHECK(v.compare(v.find("; source="), std::string::npos, legacyTag) == 0,
+          "an older receiver must still accept the new text");
+}
+
+// Third-party senders that never send (or briefly lose) their sender
+// information must never be blocked or interrupted.
+static void testPeerInfo(mock::PeerInfo mode) {
+    const bool missing = mode == mock::PeerInfo::Missing;
+    std::printf("[sender information %s, host-time reads]\n", missing ? "never received (like some third-party senders)"
+                                                                       : "unknown 0.25 s of every 0.5 s while audio flows");
+    const double host = 48000;
+    const int block = 256;
+    auto tx = SenderHandle::acquire(missing ? "NoInfo" : "Flicker", 1);
+    tx->prepare(host, block);
+    mock::setPeerInfo(mode);
+    auto rx = ReceiverHandle::acquire(missing ? "MOCK (NoInfo)" : "MOCK (Flicker)");
+    rx->prepare(host, block);
+    std::vector<float> a(block), out(block);
+    int64_t n = 0;
+    double firstAudio = -1;
+    uint64_t under0 = 0, resync0 = 0;
+    runRealtime(host, block, 4.0, [&](int bi) {
+        for (int i = 0; i < block; ++i) a[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * double(n + i) / host));
+        const float* pa[1] = {a.data()};
+        tx->write(0, 1, pa, block, host);
+        float* o[1] = {out.data()};
+        rx->read(0, 1, o, block, host, HostTime{n, true});
+        n += block;
+        if (firstAudio < 0 && rms(out) > 0.01) firstAudio = double(n) / host;
+        if (bi * block < 1.5 * host) { under0 = rx->status().underruns; resync0 = rx->status().resyncs; }
+    });
+    mock::setPeerInfo(mock::PeerInfo::Normal);
+    const auto st = rx->status();
+    std::printf("  audio after %.2f s, %s, underruns after start %llu, resyncs after start %llu, reconnects %llu, mismatches %llu\n",
+                firstAudio, toString(st.state), (unsigned long long)(st.underruns - under0),
+                (unsigned long long)(st.resyncs - resync0), (unsigned long long)st.reconnects,
+                (unsigned long long)st.identityMismatches);
+    CHECK(firstAudio > 0 && firstAudio < 0.8, "audio after %.2f s", firstAudio);
+    CHECK(st.state == ConnectionState::Connected && st.underruns == under0 && st.resyncs == resync0,
+          "audio interrupted while the identity was unknown");
+    CHECK(st.reconnects == 0 && st.identityMismatches == 0, "needless reconnection");
+}
+
+// The source disappears while the receiver is connected (deleted, or renamed:
+// the old name stops existing), stays away past the 3 s retry, and comes back.
+static void testSourceGoneDuringRetry() {
+    std::printf("[source removed for 4.5 s (receiver retries), then created again]\n");
+    const double host = 48000;
+    const int block = 256;
+    auto tx = SenderHandle::acquire("Comeback", 1);
+    tx->prepare(host, block);
+    auto rx = ReceiverHandle::acquire("MOCK (Comeback)");
+    rx->prepare(host, block);
+    std::vector<float> a(block), out(block);
+    int64_t n = 0;
+    double back = -1, goneAt = -1;
+    ConnectionState whileGone = ConnectionState::Connected;
+    double rmsWhileGone = 0;
+    runRealtime(host, block, 8.0, [&](int bi) {
+        const double t = double(bi) * block / host;
+        if (t >= 1.5 && goneAt < 0) { tx.reset(); goneAt = t; }
+        if (t >= 6.0 && !tx) { tx = SenderHandle::acquire("Comeback", 1); tx->prepare(host, block); }
+        for (int i = 0; i < block; ++i) a[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * double(n + i) / host));
+        if (tx) { const float* pa[1] = {a.data()}; tx->write(0, 1, pa, block, host); }
+        float* o[1] = {out.data()};
+        rx->read(0, 1, o, block, host);
+        n += block;
+        if (t > 5.0 && t < 6.0) { whileGone = rx->status().state; rmsWhileGone = std::max(rmsWhileGone, rms(out)); }
+        if (t > 6.0 && back < 0 && rms(out) > 0.1) back = t - 6.0;
+    });
+    const auto st = rx->status();
+    std::printf("  while gone: %s, max rms %.3f, reconnects %llu | audio back %.2f s after the source returned\n",
+                toString(whileGone), rmsWhileGone, (unsigned long long)st.reconnects, back);
+    CHECK(whileGone == ConnectionState::NoSignal && rmsWhileGone == 0.0, "state/silence while the source is gone");
+    CHECK(st.reconnects >= 1, "no reconnection attempt");
+    CHECK(back >= 0 && back < 1.0, "audio did not come back quickly (%.2f s)", back);
+    CHECK(st.state == ConnectionState::Connected, "not connected at the end");
 }
 
 int main(int argc, char** argv) {
     const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
+    // Optional: omtaudio_core_tests quick|full <text> runs only the real-time tests whose name contains <text>.
+    const std::string only = argc > 2 ? argv[2] : "";
+    auto want = [&](const char* name) { return only.empty() || std::string(name).find(only) != std::string::npos; };
     setBackend(BackendKind::Mock);
     std::printf("omtaudio %s, backend: %s\n", versionString(), backendInfo().description.c_str());
 
-    testCycleClockPacking();
-    testResampler(ResamplerQuality::High, 48000, 44100);
-    testResampler(ResamplerQuality::High, 44100, 48000);
-    testResampler(ResamplerQuality::High, 96000, 48000);
-    testResampler(ResamplerQuality::Medium, 48000, 44100);
-    testResampler(ResamplerQuality::Linear, 48000, 44100);
-    testResamplerCorrection();
+    if (want("testCycleClockPacking")) testCycleClockPacking();
+    if (want("testResampler")) testResampler(ResamplerQuality::High, 48000, 44100);
+    if (want("testResampler")) testResampler(ResamplerQuality::High, 44100, 48000);
+    if (want("testResampler")) testResampler(ResamplerQuality::High, 96000, 48000);
+    if (want("testResampler")) testResampler(ResamplerQuality::Medium, 48000, 44100);
+    if (want("testResampler")) testResampler(ResamplerQuality::Linear, 48000, 44100);
+    if (want("testResamplerCorrection")) testResamplerCorrection();
 
     auto sources = listSources();
     std::printf("[discovery] %zu sources\n", sources.size());
@@ -887,24 +1013,29 @@ int main(int argc, char** argv) {
     std::string h, n;
     CHECK(splitSourceName("STUDIO-PC (Master Mix)", h, n) && h == "STUDIO-PC" && n == "Master Mix", "split");
 
-    testMockReceive(48000, "MOCK (Tone 8ch 48k)", 8, quick ? 2.0 : 3.0);
-    if (!quick) testSampleRateConversionReceive();
-    testDrift(+500, quick ? 8.0 : 12.0);
-    if (!quick) testDrift(-500, 12.0);
-    testSenderAggregation(2.0);
-    testHostTimeAnticipative();
-    testHostTimeSeekLoop();
-    testHostTimeTransportStop();
-    testHostTimeSender();
-    testPauseAfterConnect(30);
-    testPauseAfterConnect(60);
-    testPauseAfterConnect(100);
-    testReaderStall(true);
-    testReaderStall(false);
-    testEffectiveTarget();
-    testLiveTarget();
-    testStalePort(true);
-    testStalePort(false);
+    if (want("testMockReceive")) testMockReceive(48000, "MOCK (Tone 8ch 48k)", 8, quick ? 2.0 : 3.0);
+    if (want("testSampleRateConversionReceive") && !quick) testSampleRateConversionReceive();
+    if (want("testDrift")) testDrift(+500, quick ? 8.0 : 12.0);
+    if (want("testDrift") && !quick) testDrift(-500, 12.0);
+    if (want("testSenderAggregation")) testSenderAggregation(2.0);
+    if (want("testHostTimeAnticipative")) testHostTimeAnticipative();
+    if (want("testHostTimeSeekLoop")) testHostTimeSeekLoop();
+    if (want("testHostTimeTransportStop")) testHostTimeTransportStop();
+    if (want("testHostTimeSender")) testHostTimeSender();
+    if (want("testPauseAfterConnect")) testPauseAfterConnect(30);
+    if (want("testPauseAfterConnect")) testPauseAfterConnect(60);
+    if (want("testPauseAfterConnect")) testPauseAfterConnect(100);
+    if (want("testReaderStall")) testReaderStall(true);
+    if (want("testReaderStall")) testReaderStall(false);
+    if (want("testEffectiveTarget")) testEffectiveTarget();
+    if (want("testLiveTarget")) testLiveTarget();
+    if (want("testStalePort")) testStalePort(true);
+    if (want("testStalePort")) testStalePort(false);
+    if (want("testStalePort")) testStalePort(true, 7);
+    if (want("testIdentityTags")) testIdentityTags();
+    if (want("testPeerInfo")) testPeerInfo(mock::PeerInfo::Missing);
+    if (want("testPeerInfo")) testPeerInfo(mock::PeerInfo::Flicker);
+    if (want("testSourceGoneDuringRetry")) testSourceGoneDuringRetry();
 
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

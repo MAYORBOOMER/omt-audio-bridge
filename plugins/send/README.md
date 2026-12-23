@@ -42,7 +42,7 @@ Everything is saved in the DAW project. / Todo se guarda en el proyecto del DAW.
 ## Notes / Notas
 
 - **Offline render:** sending pauses while the DAW renders faster than real time (OMT is live). The rendered file is not affected. / El envío se pausa en el render offline; el archivo no se ve afectado.
-- **Receivers:** libomt counts connections, not receivers. A receiver opens one or two.
+- **Receivers:** the editor says whether somebody receives the source. *Network connections* is not the number of receivers: an application can open more than one (OBS opens 2), and all the OMT Receive of one DAW share a single one. / *Conexiones de red* no es la cantidad de receptores: OBS abre 2 y todos los OMT Receive de un mismo DAW comparten una.
 - **REAPER, anticipative FX:** a shared source is sent when its slowest track has been processed, so the tracks stay aligned to the sample.
 - The source appears when the DAW activates the plugin and closes when the plugin is removed.
 - Names are checked between the instances of one DAW process, not against other programs.

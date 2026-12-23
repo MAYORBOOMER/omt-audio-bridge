@@ -93,6 +93,10 @@ struct ReceiverStatus {
     double clockDriftPpm = 0.0;      ///< Estimated clock difference source vs host (slow, integral part).
     uint64_t bufferJumps = 0;        ///< One-shot level corrections (excess discarded or silence inserted),
                                      ///< each with a ~5 ms crossfade and no pitch change.
+    // Added in round 4 (append-only).
+    uint64_t identityMismatches = 0; ///< Times another source answered at this source's address (stale
+                                     ///< announcement); its audio is never played, the search goes on.
+    uint64_t reconnects = 0;         ///< Connection reopened after a long time without audio.
 };
 
 /// Snapshot of a sender. Values are shared by every instance writing to the same source.

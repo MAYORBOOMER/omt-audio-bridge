@@ -61,7 +61,7 @@ void fakeStatus(SendController* c, const Scene& s) {
     a->setInt("count", s.count);
     a->setInt("connections", s.connections);
     a->setInt("contributors", s.contributors);
-    a->setInt("frames", 18422);
+    a->setInt("frames", 1284220);
     a->setInt("offline", s.offline);
     a->setFloat("hostRate", 48000);
     a->setFloat("outRate", 48000);
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
     InitModule();
     const Scene scenes[] = {
         {"omt_send_track", false, "", "", "Voz", "Voz", "ESTUDIO-PC (Voz)", 2, 2, 0, 2, 2, 1, false, false},
-        {"omt_send_shared", true, "", "Multipista", "Bajo", "Multipista", "ESTUDIO-PC (Multipista)", 8, 2, 2, 2, 2, 4, false, false},
+        {"omt_send_shared", true, "", "Multipista", "Bajo", "Multipista", "ESTUDIO-PC (Multipista)", 8, 2, 2, 2, 3, 4, false, false},
         {"omt_send_overlap", true, "", "Multipista", "Bajo", "Multipista", "ESTUDIO-PC (Multipista)", 8, 2, 2, 2, 2, 4, true, false},
         {"omt_send_master32", false, "Mezcla", "", "Master", "Mezcla", "ESTUDIO-PC (Mezcla)", 32, 32, 0, 32, 0, 1, false, true},
     };

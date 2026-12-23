@@ -30,6 +30,12 @@ void setTestFrameSize(int samples);
 /// empty `to` they reach nobody and stay silent.
 void misrouteReceivers(const std::string& to, int times);
 
+/// What mock receivers report about the sender's identity (sender information):
+/// Normal = known and right; Missing = never received (like some third-party
+/// senders); Flicker = unknown for 0.25 s every 0.5 s while audio keeps flowing.
+enum class PeerInfo { Normal, Missing, Flicker };
+void setPeerInfo(PeerInfo mode);
+
 /// Names of the built-in test sources.
 std::vector<std::string> testSources();
 

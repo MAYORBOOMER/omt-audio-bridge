@@ -104,6 +104,9 @@ protected:
     // ----- for updateContent()
     void setStatus(StatusKind kind, const std::string& line1, const std::string& line2, const std::string& line3);
     void setNotice(NoticeKind kind, const std::string& text);
+    /// Explains a line of the status box (0..2) when the mouse stops on it.
+    /// nullptr: no explanation.
+    void setStatusTooltip(int line, const char* text);
     VSTGUI::CControl* paramControl(Steinberg::Vst::ParamID id) const { return paramControls_.at(static_cast<int>(id)); }
     static void setEnabled(VSTGUI::CView* view, bool enabled);
     /// The user is dragging a control or has a menu open.
@@ -123,6 +126,7 @@ private:
     const Theme* activeTheme_ = nullptr;  // the views point at this member
     unsigned language_ = 0;               // languageGeneration() the views were built with
     int gestures_ = 0;
+    std::string statusTooltip_[3];
     bool closing_ = false;
     StatusKind statusKind_ = StatusKind::Neutral;
     NoticeKind noticeKind_ = NoticeKind::None;

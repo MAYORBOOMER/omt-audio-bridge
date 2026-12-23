@@ -161,10 +161,11 @@ void SendEditor::updateStatusAndNotice() {
         l1 += kDot + (s.address.empty() ? s.name : s.address) + kDot +
               tr(Str::channels_at_rate, {std::to_string(s.channels), fmt("%.0f", s.outRate > 0 ? s.outRate : s.hostRate)});
         kind = !s.available ? StatusKind::Bad : sending ? StatusKind::Good : StatusKind::Pending;
-        // omt_send_connections: a receiver opens one or two connections.
-        l2 = s.connections == 0   ? std::string(tr(Str::tx_receivers_none))
-             : s.connections == 1 ? std::string(tr(Str::tx_receivers_1))
-                                  : tr(Str::tx_receivers_n, {std::to_string(s.connections)});
+        // omt_send_connections counts TCP connections, not receivers: OBS opens
+        // two, and all the OMT Receive of a DAW share one. So the text only says
+        // whether somebody receives; the number goes apart, as technical data.
+        l2 = tr(s.connections == 0 ? Str::tx_receivers_none : Str::tx_receivers_some);
+        if (s.connections > 0) l2 += kDot + tr(Str::tx_connections, {std::to_string(s.connections)});
         l2 += "     " + tr(Str::tx_frames, {std::to_string(s.frames), std::to_string(s.overruns)});
         l3 = !c->shared()          ? std::string(tr(Str::tx_independent))
              : s.contributors == 1 ? std::string(tr(Str::tx_shared_1))
@@ -183,6 +184,7 @@ void SendEditor::updateStatusAndNotice() {
         if (!s.backendOk) notice = s.backendError.empty() ? std::string(tr(Str::libomt_missing)) : tr(Str::libomt_missing_why, {s.backendError});
     }
     setStatus(kind, l1, l2, l3);
+    setStatusTooltip(1, s.valid && s.hasRoute && s.connections > 0 ? tr(Str::tx_connections_tooltip) : nullptr);
     setNotice(notice.empty() ? NoticeKind::None : NoticeKind::Warning, notice);
 }
 

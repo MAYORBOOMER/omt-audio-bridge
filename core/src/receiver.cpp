@@ -154,6 +154,8 @@ private:
     std::atomic<double> clockDriftPpm_{0.0};
     std::atomic<double> effectiveTargetMs_{0.0};
     std::atomic<uint64_t> bufferJumps_{0};
+    std::atomic<uint64_t> identityMismatches_{0};
+    std::atomic<uint64_t> reconnects_{0};
     std::atomic<int> blockSeen_{0};  // largest block read since the network thread last looked
     std::atomic<double> usedHostRate_{0.0};
     std::atomic<uint64_t> frames_{0}, underruns_{0}, resyncs_{0};
@@ -339,13 +341,21 @@ void ReceiverEngine::run() {
     // Connection supervision. OMT finds a source by name -> port. After a
     // program is reopened that port may be stale: nobody answers there, or
     // another source does. Opening the connection again repeats the search.
+    //  - No audio for retrySec: reopen (3 s, doubling up to 30 s).
+    //  - Another source answered (identity tag, see source_identity.h): reopen,
+    //    waiting 0.2 s, 0.4, 0.8, 1.6, then every 3 s. NEVER accepted: playing
+    //    another source's audio is worse than waiting (and a renamed source must
+    //    not be followed silently). Senders without our tag (OBS, vMix...) are
+    //    always Ok, so they can never be blocked by this.
+    //  - Identity not known yet (sender info not received): audio is held back
+    //    for at most 0.3 s after connecting or after a gap, then accepted.
     constexpr double kRetrySec = 3.0, kMaxRetrySec = 30.0;  // without audio
-    constexpr double kIdentityWaitSec = 0.3;  // audio held back until the sender says who it is
-    constexpr int kMaxWrong = 6;              // then accept it: better than never connecting
+    constexpr double kIdentityWaitSec = 0.3;
+    constexpr int kMaxWrongWaitMs = 3000;
     double retrySec = kRetrySec;
-    int wrongPeers = 0;
+    int wrongPeers = 0;               // consecutive wrong answers (for the back-off)
     bool identityKnown = false;
-    auto connectedSince = clock::now();       // no audio since the connection was opened / identity unknown since
+    auto connectedSince = clock::now();  // start of the current identity wait
     auto lastIdentityCheck = clock::now();
     auto pauseBeforeReopen = [&](int ms) {
         conn.reset();
@@ -369,31 +379,42 @@ void ReceiverEngine::run() {
         AudioFrameView f;
         bool got = conn->receiveAudio(f, 50);
         const auto now = clock::now();
+        const bool afterGap = got && now - lastFrame > std::chrono::milliseconds(150);
 
         // Is it the right source? libomt reconnects by itself too, so look again
         // after any gap and from time to time.
-        if (!identityKnown || now - lastIdentityCheck > std::chrono::milliseconds(200) ||
-            (got && now - lastFrame > std::chrono::milliseconds(150))) {
+        if (!identityKnown || afterGap || now - lastIdentityCheck > std::chrono::milliseconds(200)) {
             lastIdentityCheck = now;
             const PeerIdentity id = conn->identity();
-            if (id == PeerIdentity::Wrong && wrongPeers < kMaxWrong) {
+            if (id == PeerIdentity::Wrong) {
                 ++wrongPeers;
+                identityMismatches_.fetch_add(1, std::memory_order_relaxed);
                 logLine("\"" + source_ + "\": another source answered; searching again (" + std::to_string(wrongPeers) + ")");
-                pauseBeforeReopen(std::min(200 << (wrongPeers - 1), 3000));
+                if (everReceived) state_.store(static_cast<int>(ConnectionState::NoSignal));
+                pauseBeforeReopen(std::min(200 << std::min(wrongPeers - 1, 4), kMaxWrongWaitMs));
                 continue;
             }
-            if (id == PeerIdentity::Pending && identityKnown) connectedSince = now;
-            identityKnown = id != PeerIdentity::Pending;
-            if (id == PeerIdentity::Ok && got) wrongPeers = 0;
+            if (id == PeerIdentity::Pending) {
+                // Unknown again only matters after a gap (possible silent reconnection
+                // by libomt); while audio flows without interruption, keep going.
+                if (identityKnown && afterGap) {
+                    identityKnown = false;
+                    connectedSince = now;
+                }
+            } else {
+                identityKnown = true;
+                if (got) wrongPeers = 0;
+            }
         }
         if (got && !identityKnown && std::chrono::duration<double>(now - connectedSince).count() < kIdentityWaitSec)
-            got = false;
+            got = false;  // held back: discarded, not delayed
         if (got) {
             retrySec = kRetrySec;
         } else if (std::chrono::duration<double>(now - lastFrame).count() > retrySec) {
             retrySec = std::min(retrySec * 2, kMaxRetrySec);
             logLine("\"" + source_ + "\": no audio; searching again");
             if (everReceived) state_.store(static_cast<int>(ConnectionState::NoSignal));
+            reconnects_.fetch_add(1, std::memory_order_relaxed);
             pauseBeforeReopen(20);
             continue;
         }
@@ -705,6 +726,8 @@ ReceiverStatus ReceiverEngine::status() const {
     s.playbackSpeed = 1.0 + s.driftPpm * 1e-6;
     s.clockDriftPpm = clockDriftPpm_.load();
     s.bufferJumps = bufferJumps_.load();
+    s.identityMismatches = identityMismatches_.load();
+    s.reconnects = reconnects_.load();
     return s;
 }
 

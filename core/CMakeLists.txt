@@ -18,6 +18,8 @@ add_library(omtaudio_core STATIC
     src/dsp/resampler.cpp
     src/backend/backend.h
     src/backend/backend_mock.cpp
+    src/backend/source_identity.h
+    src/backend/source_identity.cpp
     src/platform/dynlib.h
     src/platform/dynlib.cpp
 )

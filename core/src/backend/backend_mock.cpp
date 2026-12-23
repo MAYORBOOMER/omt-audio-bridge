@@ -25,6 +25,7 @@ std::atomic<int> gFrameSize{1024};
 std::mutex gMisrouteM;
 std::string gMisrouteTo;
 int gMisrouteTimes = 0;
+std::atomic<int> gPeerInfo{0};
 
 struct TestSourceDef {
     const char* name;
@@ -169,7 +170,18 @@ public:
     explicit BusReceive(const std::string& addr, bool wrong = false) : sub_(std::make_shared<Subscriber>()), wrong_(wrong) {
         Bus::get().subscribe(addr, sub_);
     }
-    PeerIdentity identity() override { return wrong_ ? PeerIdentity::Wrong : PeerIdentity::Ok; }
+    PeerIdentity identity() override {
+        if (wrong_) return PeerIdentity::Wrong;
+        switch (gPeerInfo.load()) {
+            case 1: return PeerIdentity::Pending;
+            case 2: {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                return (ms % 500) < 250 ? PeerIdentity::Pending : PeerIdentity::Ok;
+            }
+            default: return PeerIdentity::Ok;
+        }
+    }
     bool receiveAudio(AudioFrameView& out, int timeoutMs) override {
         std::unique_lock<std::mutex> lk(sub_->m);
         if (!sub_->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] { return !sub_->q.empty(); }))
@@ -248,6 +260,7 @@ std::unique_ptr<IBackend> createMockBackend() { return std::make_unique<MockBack
 namespace omtaudio::mock {
 
 void setClockSkewPpm(double ppm) { detail::gSkewPpm.store(ppm); }
+void setPeerInfo(PeerInfo mode) { detail::gPeerInfo.store(static_cast<int>(mode)); }
 void setTestFrameSize(int samples) { detail::gFrameSize.store(std::max(16, std::min(samples, 8192))); }
 void misrouteReceivers(const std::string& to, int times) {
     std::lock_guard<std::mutex> lk(detail::gMisrouteM);

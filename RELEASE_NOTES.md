@@ -16,7 +16,7 @@ Los proyectos guardados con la 0.1.0 siguen funcionando. Conectar a una fuente q
 
 **Probado:** Windows 10 x64, REAPER, Audacity (OMT Send y OMT Receive), OBS con el plugin OMT, OMT Matrix Router, validador VST3 de Steinberg y pluginval nivel 8.
 
-**Instalación:** cierra el DAW, descomprime el zip y ejecuta `Install.bat`. Reemplaza la versión anterior. Comprueba el archivo con el SHA-256 publicado.
+**Instalación:** cierra el DAW y usa **uno** de los dos archivos: el instalador `OMT-Audio-Bridge-0.1.1-Setup.exe`, o el zip (descomprímelo y ejecuta `Install.bat`). Reemplaza la versión anterior. El instalador no está firmado: Windows puede mostrar un aviso de editor desconocido. Comprueba el archivo con el SHA-256 publicado.
 
 **Límites conocidos**
 - **Nombres de fuente:** las fuentes con tilde se ven en minúsculas en otros programas, y los puntos se reemplazan por guiones (para evitar un error de libomt 1.0.0.19 en Windows). Si cambias uno con tilde y reabres el DAW enseguida, el nombre anterior puede seguir en la lista alrededor de un minuto.
@@ -39,7 +39,7 @@ Projects saved with 0.1.0 keep working. Connecting to a source that has just app
 
 **Tested:** Windows 10 x64, REAPER, Audacity (OMT Send and OMT Receive), OBS with the OMT plugin, OMT Matrix Router, Steinberg VST3 validator and pluginval level 8.
 
-**Install:** close the DAW, unzip and run `Install.bat`. It replaces the previous version. Check the file against the published SHA-256.
+**Install:** close the DAW and use **one** of the two files: the installer `OMT-Audio-Bridge-0.1.1-Setup.exe`, or the zip (unzip it and run `Install.bat`). It replaces the previous version. The installer is not signed: Windows may warn about an unknown publisher. Check the file against the published SHA-256.
 
 **Known limitations**
 - **Source names:** names with accented characters show in lowercase in other programs, and dots are replaced by hyphens (to avoid a libomt 1.0.0.19 issue on Windows). If you rename one with accents and reopen the DAW right away, the old name may stay in the list for about a minute.

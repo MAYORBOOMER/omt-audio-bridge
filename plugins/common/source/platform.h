@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <string>
 
+#include "omt_ui/screen_scale.h"
+
 namespace omtui::platform {
 
 /// Language of the operating system's interface, e.g. "es-CL". Empty if unknown.
@@ -16,6 +18,10 @@ std::string systemLanguage();
 ///   macOS:   ~/Library/Application Support/OMT Audio Bridge
 ///   Linux:   $XDG_CONFIG_HOME/OMT Audio Bridge (or ~/.config/...)
 std::filesystem::path settingsFolder();
+
+/// The monitor where a native window is. nullptr (the plugin has no window yet):
+/// where the DAW's active window is. Only on Windows; empty on other systems.
+ScreenArea screenArea(void* window);
 
 /// A text field of the plugin's window got / lost the keyboard. On Windows, the
 /// keys typed meanwhile go straight to it, before the DAW can take them as

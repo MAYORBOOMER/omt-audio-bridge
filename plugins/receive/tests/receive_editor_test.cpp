@@ -56,6 +56,16 @@ bool waitFor(ReceiveEditor* editor, const std::string& text) {
     return false;
 }
 
+/// The editor on a simulated monitor. No limit until a size is given.
+class TestEditor : public ReceiveEditor {
+public:
+    using ReceiveEditor::ReceiveEditor;
+    omtui::ScreenArea screen;
+
+protected:
+    omtui::ScreenArea screenArea(void*) const override { return screen; }
+};
+
 /// The host's window: records the size that the plugin asks for.
 class PlugFrame : public IPlugFrame {
 public:
@@ -89,7 +99,7 @@ int main() {
         controller->initialize(&host);
         processor->connect(controller);
         controller->connect(processor);
-        auto* editor = new ReceiveEditor(controller);
+        auto* editor = new TestEditor(controller);
         editor->createFrame();
         omtui::setLanguagePreference("es", false);
 
@@ -133,16 +143,51 @@ int main() {
             scale->setContentScaleFactor(1.0f);
             editor->getSize(&size);
             check(size.getWidth() == omtui::kWidth && size.getHeight() == omtui::kHeight, "back to 100 %");
+
+            std::printf("Scale limited to the monitor:\n");
+            const int kHd = 0, k4k = 0;  // only their addresses matter
+            omtui::ScreenArea hd{&kHd, 1920, 1008, 100, 100, false}, uhd{&k4k, 3840, 2088, 2000, 100, false};
+            auto height = [&] { editor->getSize(&size); return size.getHeight(); };
+            editor->screen = hd;
+            scale->setContentScaleFactor(1.5f);
+            check(height() == 852 && window.asked.getHeight() == 852 && std::lround(editor->getFrame()->getHeight()) == 852, "1920 x 1080 at 150 %: 852 px high, not 1032");
+            int before = window.calls;
+            editor->screen = uhd;
+            editor->screen.moving = true;
+            editor->updateNow();
+            check(window.calls == before, "nothing changes while the window is dragged");
+            editor->screen.moving = false;
+            editor->updateNow();
+            check(height() == 1032 && window.calls == before + 1, "dropped on a 4K monitor: grows to 150 %");
+            before = window.calls;
+            editor->screen = hd;
+            editor->screen.windowX = uhd.windowX;
+            editor->updateNow();
+            check(height() == 1032 && window.calls == before, "between two monitors: its new size does not make it jump back");
+            editor->screen = hd;
+            editor->updateNow();
+            check(height() == 852, "back on the first monitor");
+            editor->screen.height = 1080;
+            editor->updateNow();
+            check(height() > 852, "the taskbar hides: uses the room");
+            before = window.calls;
+            for (int i = 0; i < 5; ++i) editor->updateNow();
+            check(window.calls == before, "and then stays still");
+            editor->screen = {};
             static_cast<IPlugView*>(editor)->setFrame(nullptr);
             scale->release();
 
             // A DAW may give the scale before it opens the window.
-            auto* second = new ReceiveEditor(controller);
+            auto* second = new TestEditor(controller);
             second->setContentScaleFactor(1.5f);
             second->getSize(&size);
             second->createFrame();
             check(size.getWidth() == 1140 && second->getFrame()->getWidth() == 1140 && second->getFrame()->getHeight() == 1032, "given before opening: opens at 1140 x 1032");
             second->close();
+            second->screen = hd;
+            second->setContentScaleFactor(1.5f);
+            second->getSize(&size);
+            check(size.getHeight() == 852, "getSize() is already limited before opening");
             second->release();
         }
         editor->close();

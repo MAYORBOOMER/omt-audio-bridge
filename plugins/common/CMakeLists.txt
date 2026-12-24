@@ -42,6 +42,7 @@ add_library(omt_ui_common STATIC
     include/omt_ui/theme.h
     include/omt_ui/widgets.h
     include/omt_ui/strings.h
+    include/omt_ui/screen_scale.h
     include/omt_ui/editor_base.h
     source/strings.cpp
     source/editor_base.cpp
@@ -84,7 +85,7 @@ if(OMTAUDIO_BUILD_CORE_TESTS OR OMTAUDIO_BUILD_TESTS)
     # Text fields inside a DAW that takes keys away (see source/text_input_win.cpp).
     if(WIN32)
         add_executable(omt_text_input_test tests/text_input_test.cpp source/text_input_win.cpp)
-        target_include_directories(omt_text_input_test PRIVATE source)
+        target_include_directories(omt_text_input_test PRIVATE include source)
         target_link_libraries(omt_text_input_test PRIVATE user32)
         target_compile_features(omt_text_input_test PRIVATE cxx_std_20)
         set_target_properties(omt_text_input_test PROPERTIES FOLDER "OMT Audio Bridge")

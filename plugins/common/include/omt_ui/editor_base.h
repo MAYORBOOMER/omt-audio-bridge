@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "omt_ui/screen_scale.h"
 #include "omt_ui/strings.h"
 #include "omt_ui/theme.h"
 #include "omt_ui/widgets.h"
@@ -68,7 +69,8 @@ public:
     void controlEndEdit(VSTGUI::CControl* control) final;
 
     /// Windows display scale (1.25 = 125 %), given by the DAW: the window grows
-    /// with it. The layout does not change; only the frame's zoom does.
+    /// with it, as far as it fits in the monitor (fittingScale()). The layout
+    /// does not change; only the frame's zoom does.
     Steinberg::tresult PLUGIN_API setContentScaleFactor(ScaleFactor factor) final;
     Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID iid, void** obj) final;
     DELEGATE_REFCOUNT(Steinberg::Vst::VSTGUIEditor)
@@ -95,6 +97,9 @@ protected:
     virtual void selectTheme(int index) = 0;
     virtual void editParameter(Steinberg::Vst::ParamID id, double normalized, bool gesture) = 0;
     virtual double defaultNormalized(Steinberg::Vst::ParamID id) const = 0;
+
+    /// The monitor of the plugin's window (nullptr: not open yet). Tests replace it.
+    virtual ScreenArea screenArea(void* window) const;
 
     // ----- building blocks for buildContent()
     static constexpr int kFirstFreeTag = 1000;
@@ -129,6 +134,9 @@ private:
     static constexpr int kTagTheme = 900, kTagLanguage = 901, kTagValueEdit = 100000;  // + parameter id
     void build();
     void applyScale();
+    void fitScale(void* window);
+    void followMonitor();
+    void* nativeWindow() const;
     // A text field got / lost the keyboard (native control created / destroyed).
     void onTextEditPlatformControlTookFocus(VSTGUI::CTextEdit*) final;
     void onTextEditPlatformControlLostFocus(VSTGUI::CTextEdit*) final;
@@ -141,7 +149,9 @@ private:
     const Theme* activeTheme_ = nullptr;  // the views point at this member
     unsigned language_ = 0;               // languageGeneration() the views were built with
     int gestures_ = 0;
-    double scale_ = 1.0;
+    double hostScale_ = 1.0;  // given by the DAW
+    double scale_ = 1.0;      // in use: hostScale_, or less if the window would not fit
+    ScreenArea screen_;       // where scale_ was decided
     std::string statusTooltip_[3];
     bool closing_ = false;
     StatusKind statusKind_ = StatusKind::Neutral;

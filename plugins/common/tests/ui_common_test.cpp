@@ -185,6 +185,24 @@ int main(int argc, char** argv) {
               "OMT logo: 30 x 37 px, with images for HiDPI");
     }
 
+    std::printf("Scale that fits in the monitor:\n");
+    {
+        // Work area: the monitor less a taskbar of 48 px at 100 %.
+        struct Case { int width, height; double host, min, max; };
+        for (const Case& c : {Case{1920, 1080, 1.0, 1.0, 1.0}, Case{1920, 1080, 1.25, 1.25, 1.25}, Case{1920, 1080, 1.5, 1.2, 1.27},
+                              Case{2560, 1440, 2.0, 1.6, 1.7}, Case{3840, 2160, 1.5, 1.5, 1.5}, Case{1366, 768, 1.0, 1.0, 1.0},
+                              Case{1366, 768, 1.25, 1.0, 1.0}, Case{1080, 1920, 1.5, 1.42, 1.4211}}) {
+            const int area = c.height - static_cast<int>(48 * c.host);
+            const double s = fittingScale(c.host, kWidth, kHeight, c.width, area);
+            const bool fits = s == 1.0 || (kHeight * s + kHostFrameHeight * c.host <= area + 0.01 && kWidth * s <= c.width + 0.01);
+            char what[120];
+            std::snprintf(what, sizeof(what), "%d x %d at %.0f %%: %.1f %%, %.0f x %.0f px", c.width, c.height, c.host * 100, s * 100, kWidth * s, kHeight * s);
+            check(s >= c.min && s <= c.max && fits, what);
+        }
+        check(fittingScale(1.5, kWidth, kHeight, 0, 0) == 1.5, "unknown monitor: no limit");
+        check(fittingScale(0.75, kWidth, kHeight, 1920, 1032) == 0.75, "a DAW that asks for less than 100 % gets it");
+    }
+
     DeinitModule();
     std::printf(gFailures ? "\n%d CHECK(S) FAILED\n" : "\nALL CHECKS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

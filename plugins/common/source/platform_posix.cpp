@@ -18,6 +18,8 @@ std::filesystem::path settingsFolder() {
     return {};
 }
 
+ScreenArea screenArea(void*) { return {}; }
+
 void typingStarted(void*) {}
 void typingEnded(void*) {}
 

@@ -27,6 +27,8 @@ std::filesystem::path settingsFolder() {
     return std::filesystem::path(home) / "Library" / "Application Support" / "OMT Audio Bridge";
 }
 
+ScreenArea screenArea(void*) { return {}; }
+
 void typingStarted(void*) {}
 void typingEnded(void*) {}
 

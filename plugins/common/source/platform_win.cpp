@@ -28,4 +28,26 @@ std::filesystem::path settingsFolder() {
     return std::filesystem::path(buf) / L"OMT Audio Bridge";
 }
 
+ScreenArea screenArea(void* window) {
+    HWND top = window ? GetAncestor(static_cast<HWND>(window), GA_ROOT) : GetActiveWindow();  // the DAW's window
+    if (!top) top = GetForegroundWindow();
+    ScreenArea area;
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor = MonitorFromWindow(top, MONITOR_DEFAULTTONEAREST);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) return area;
+    area.monitor = monitor;
+    area.width = info.rcWork.right - info.rcWork.left;
+    area.height = info.rcWork.bottom - info.rcWork.top;
+    RECT r = {};
+    if (top && GetWindowRect(top, &r)) {
+        area.windowX = r.left;
+        area.windowY = r.top;
+    }
+    GUITHREADINFO thread = {};
+    thread.cbSize = sizeof(thread);
+    area.moving = top && GetGUIThreadInfo(GetWindowThreadProcessId(top, nullptr), &thread) && (thread.flags & GUI_INMOVESIZE);
+    return area;
+}
+
 }  // namespace omtui::platform

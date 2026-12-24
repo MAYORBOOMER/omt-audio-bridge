@@ -127,7 +127,9 @@ bool ValueFormat::parse(const std::string& typed, double& normalized) const {
 EditorBase::EditorBase(Steinberg::Vst::EditController* controller) : VSTGUIEditor(controller, editorSize()) {}
 
 bool PLUGIN_API EditorBase::open(void* parent, const PlatformType& platformType) {
-    if (frame || !createFrame()) return false;
+    if (frame) return false;
+    fitScale(parent);  // its monitor may not be the one supposed before; attached() tells the DAW the size
+    if (!createFrame()) return false;
 #if SMTG_OS_LINUX
     const auto config = linuxFrameConfig(plugFrame);
     const bool opened = frame->open(parent, platformType, config.get());
@@ -162,17 +164,42 @@ void EditorBase::applyScale() {
     frame->setSize(size.getWidth(), size.getHeight());  // whole pixels
 }
 
-Steinberg::tresult PLUGIN_API EditorBase::setContentScaleFactor(ScaleFactor factor) {
-    if (!(factor >= 0.5f && factor <= 8.0f)) return Steinberg::kInvalidArgument;  // NaN too
-    if (std::fabs(factor - scale_) < 1e-4) return Steinberg::kResultTrue;
-    scale_ = factor;
+ScreenArea EditorBase::screenArea(void* window) const { return platform::screenArea(window); }
+
+void* EditorBase::nativeWindow() const {
+    return frame && frame->getPlatformFrame() ? frame->getPlatformFrame()->getPlatformRepresentation() : nullptr;
+}
+
+/// Decides the scale for the monitor of `window` and, if it changes, the size.
+void EditorBase::fitScale(void* window) {
+    screen_ = screenArea(window);
+    const double scale = fittingScale(hostScale_, kWidth, kHeight, screen_.width, screen_.height);
+    if (std::fabs(scale - scale_) < 1e-4) return;
+    scale_ = scale;
     Steinberg::ViewRect size = scaledSize(scale_);
     setRect(size);  // what getSize() answers, also before the window opens
-    if (frame) {
-        frame->setFocusView(nullptr);  // the native text field does not follow the zoom
-        applyScale();
-        if (plugFrame) plugFrame->resizeView(this, &size);
-    }
+    if (!frame) return;
+    frame->setFocusView(nullptr);  // the native text field does not follow the zoom
+    applyScale();
+    if (plugFrame) plugFrame->resizeView(this, &size);
+}
+
+/// The user took the window to another monitor, or the work area changed.
+void EditorBase::followMonitor() {
+    if (hostScale_ <= 1 || inGesture() || isTyping()) return;
+    const ScreenArea now = screenArea(nativeWindow());
+    if (now.moving) return;  // when it is dropped
+    // A window between two monitors can change to the other one just because of
+    // its new size. It is decided again only if it moves, or it would never stop.
+    const bool moved = now.windowX != screen_.windowX || now.windowY != screen_.windowY;
+    const bool areaChanged = now.monitor == screen_.monitor && (now.width != screen_.width || now.height != screen_.height);
+    if (moved || areaChanged) fitScale(nativeWindow());
+}
+
+Steinberg::tresult PLUGIN_API EditorBase::setContentScaleFactor(ScaleFactor factor) {
+    if (!(factor >= 0.5f && factor <= 8.0f)) return Steinberg::kInvalidArgument;  // NaN too
+    hostScale_ = factor;
+    fitScale(nativeWindow());
     return Steinberg::kResultTrue;
 }
 
@@ -478,6 +505,7 @@ void EditorBase::updateNow() {
         build();
     }
     if (activeTheme_ != &theme()) applyTheme();  // restored from the project
+    followMonitor();
     syncParamControls();
     updateContent();
 }

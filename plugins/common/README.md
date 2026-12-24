@@ -36,7 +36,7 @@ The menu next to the theme button: *Auto*, *English*, *Español*. It applies at 
 
 ## Display scale / Escala de pantalla
 
-The window follows the scale that the DAW gives through `IPlugViewContentScaleSupport` (Windows, 125 %, 150 %…). Write every position for 100 %: `EditorBase` zooms the whole frame. A DAW that does not give it shows the window at 100 %.
+The window follows the scale that the DAW gives through `IPlugViewContentScaleSupport` (Windows, 125 %, 150 %…). Write every position for 100 %: `EditorBase` zooms the whole frame. The scale is limited so that the window fits in the monitor with the DAW's frame around it (`fittingScale()` in `include/omt_ui/screen_scale.h`); the limit never goes below 100 %. A DAW that does not give it shows the window at 100 %.
 
 ## Write an editor / Hacer un editor
 

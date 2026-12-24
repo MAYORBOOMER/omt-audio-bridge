@@ -321,7 +321,7 @@ int main(int argc, char** argv) {
     uint64_t mismatches = 0, reopened = 0;
     double finalBuffer = 0, effectiveTarget = 0;
     int second = 0, measured = 0, breaks = 0, silent = 0, badGaps = 0, badMap = 0, reconnects = 0, missing = 0;
-    bool jumpedBefore = false, wasOut = false, lastGood = false;
+    bool jumpedBefore = false, wasOut = false, lastGood = false, latePulse = false;
     std::string routedTo;
     std::vector<int> tones;
     std::vector<double> peak(static_cast<size_t>(channels), 0.0);
@@ -402,7 +402,11 @@ int main(int argc, char** argv) {
             speed.add(r.speedPpm);
             if (!std::isnan(r.latencyMs)) trend.emplace_back(measured, r.latencyMs);
             if (!jumped) breaks += r.breaks;
-            missing += r.pulses == 0;
+            // A jump to a larger target can push the pulse into the next second. It is
+            // not lost if the gap measured there is only the jump, not a whole second.
+            if (latePulse) missing += !(std::fabs(r.pulseGapErr) < rate * 0.5);  // NaN counts as lost
+            latePulse = r.pulses == 0 && jumped;
+            missing += r.pulses == 0 && !jumped;
             // Playing faster shortens the gap without losing audio: discount it.
             const double bySpeed = std::isnan(r.speedPpm) ? 0.0 : rate * r.speedPpm * 1e-6;
             if (!jumped && !std::isnan(r.pulseGapErr) && std::fabs(r.pulseGapErr + bySpeed) > rate * 0.002) ++badGaps;

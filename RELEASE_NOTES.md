@@ -1,5 +1,57 @@
 # Release notes
 
+## OMT Audio Bridge 0.1.1 beta — Windows x64
+
+**Español**
+
+**Novedades**
+- **Enrutamiento OMT:** OMT Receive ya puede escuchar una salida de OMT Matrix Router que apunta a un OMT Send, y sigue los cambios de destino en vivo. En la 0.1.0 quedaba en "Conectando", sin audio. La ventana muestra a qué fuente está enrutada.
+- **Teclado:** se pueden escribir tildes en los campos de texto en REAPER, y todas las letras en Audacity, donde los atajos del programa se quedaban con algunas, como la `u`. Mientras escribes, las teclas de texto no llegan al DAW; al salir del campo, los atajos vuelven.
+- **Pantallas con escala:** la ventana crece con la escala de Windows, si el DAW la informa.
+- Una fuente con tilde ya no sale repetida en la lista del mismo DAW.
+- Logo oficial de OMT.
+- Documentación: puertos, firewall y Discovery Server en el README.
+
+Los proyectos guardados con la 0.1.0 siguen funcionando. Conectar a una fuente que acaba de aparecer en la red puede tardar 0,5 s más.
+
+**Probado:** Windows 10 x64, REAPER, Audacity (OMT Send y OMT Receive), OBS con el plugin OMT, OMT Matrix Router, validador VST3 de Steinberg y pluginval nivel 8.
+
+**Instalación:** cierra el DAW, descomprime el zip y ejecuta `Install.bat`. Reemplaza la versión anterior. Comprueba el archivo con el SHA-256 publicado.
+
+**Límites conocidos**
+- **Escala del 150 % en pantallas de 1080 px de alto:** la ventana no cabe entera y se corta la parte de abajo. Los controles quedan visibles.
+- **Nombres de fuente:** las fuentes con tilde se ven en minúsculas en otros programas, y los puntos se reemplazan por guiones (para evitar un error de libomt 1.0.0.19 en Windows). Si cambias uno con tilde y reabres el DAW enseguida, el nombre anterior puede seguir en la lista alrededor de un minuto.
+- **Enrutamiento hacia OMT Send:** necesita que se pueda escribir en `C:\ProgramData\OMT\logs` (lo normal).
+- **Audacity** procesa los plugins solo mientras reproduce.
+- **Sin probar todavía:** vMix, Discovery Server, otros DAW (Ableton, Cubase, Studio One, Bitwig…) y macOS. Agradecemos reportes en *Issues*.
+- Un flujo de red en vivo no puede renderizarse más rápido que el tiempo real.
+
+**English**
+
+**What's new**
+- **OMT routing:** OMT Receive can now listen to an OMT Matrix Router output that points to an OMT Send, and follows live changes of destination. In 0.1.0 it stayed on "Connecting", with no audio. The window shows which source it is routed to.
+- **Keyboard:** accented letters can be typed in the text fields in REAPER, and every letter in Audacity, whose shortcuts used to take some of them, such as `u`. While you type, text keys do not reach the DAW; when you leave the field, its shortcuts work again.
+- **Display scaling:** the window grows with the Windows scale, if the DAW reports it.
+- A source with accents is no longer listed twice in the same DAW.
+- Official OMT logo.
+- Documentation: ports, firewall and Discovery Server in the README.
+
+Projects saved with 0.1.0 keep working. Connecting to a source that has just appeared on the network may take 0.5 s longer.
+
+**Tested:** Windows 10 x64, REAPER, Audacity (OMT Send and OMT Receive), OBS with the OMT plugin, OMT Matrix Router, Steinberg VST3 validator and pluginval level 8.
+
+**Install:** close the DAW, unzip and run `Install.bat`. It replaces the previous version. Check the file against the published SHA-256.
+
+**Known limitations**
+- **150 % scale on screens 1080 px high:** the window does not fit and its bottom is cut off. The controls remain visible.
+- **Source names:** names with accented characters show in lowercase in other programs, and dots are replaced by hyphens (to avoid a libomt 1.0.0.19 issue on Windows). If you rename one with accents and reopen the DAW right away, the old name may stay in the list for about a minute.
+- **Routing to an OMT Send** needs `C:\ProgramData\OMT\logs` to be writable (it normally is).
+- **Audacity** runs the plugins only during playback.
+- **Not tested yet:** vMix, Discovery Server, other DAWs (Ableton, Cubase, Studio One, Bitwig…) and macOS. Reports are welcome in *Issues*.
+- A live network stream cannot be rendered faster than real time.
+
+---
+
 ## OMT Audio Bridge 0.1.0 beta — Windows x64
 
 **Español**

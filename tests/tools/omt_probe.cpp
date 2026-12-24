@@ -322,6 +322,7 @@ int main(int argc, char** argv) {
     double finalBuffer = 0, effectiveTarget = 0;
     int second = 0, measured = 0, breaks = 0, silent = 0, badGaps = 0, badMap = 0, reconnects = 0, missing = 0;
     bool jumpedBefore = false, wasOut = false, lastGood = false;
+    std::string routedTo;
     std::vector<int> tones;
     std::vector<double> peak(static_cast<size_t>(channels), 0.0);
     while (!stopFlag() && (seconds <= 0 || measured < seconds)) {
@@ -343,8 +344,15 @@ int main(int argc, char** argv) {
             const auto& st = it.st;
             ++second;
             const bool warm = second <= warmup;
+            if (st.identityMismatches != mismatches || st.reconnects != reopened)
+                std::printf("      identity mismatches: %llu   connection reopened: %llu\n",
+                            static_cast<unsigned long long>(st.identityMismatches), static_cast<unsigned long long>(st.reconnects));
             mismatches = st.identityMismatches;
             reopened = st.reconnects;
+            if (st.redirectedTo != routedTo) {
+                routedTo = st.redirectedTo;
+                std::printf("      routed to: %s\n", routedTo.empty() ? "(no destination)" : routedTo.c_str());
+            }
             std::string flags = warm ? "  (warm-up)" : "";
             if (it.maxLateMs > 1000.0 * block / rate) flags += "  [probe late " + num(it.maxLateMs, "%.1f") + " ms]";
             const std::string sig = any ? "-" : std::to_string(r.breaks);

@@ -13,7 +13,8 @@ INSTALL
 UNINSTALL: Uninstall.bat   (per-user copy: "Uninstall for this user only.bat")
 
 FIREWALL: OMT uses TCP ports 6400-6600 and mDNS (UDP 5353). Allow the DAW on
-private networks if Windows asks.
+private networks if Windows asks. With an OMT Discovery Server, also TCP 6399 on
+the PC that runs it.
 
 INSTALAR
   1. Descomprime todo el paquete.
@@ -27,6 +28,7 @@ INSTALAR
 DESINSTALAR: Uninstall.bat   (si fue solo para tu usuario: "Uninstall for this user only.bat")
 
 FIREWALL: OMT usa los puertos TCP 6400-6600 y mDNS (UDP 5353). Permite el DAW
-en redes privadas si Windows pregunta.
+en redes privadas si Windows pregunta. Con un OMT Discovery Server, tambien
+TCP 6399 en el PC que lo ejecuta.
 
 Licenses: LICENSE.txt and THIRD_PARTY_NOTICES.md

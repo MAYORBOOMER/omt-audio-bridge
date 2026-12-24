@@ -11,6 +11,8 @@
 | `6 - Long test 30 min.bat` | Recibe 30 min de una fuente, idealmente de otro PC: cortes, saltos y deriva | `build\logs\long.log`, `long.csv` |
 | `7 - Build installer.bat` | Genera `out\...-Setup.exe` si está Inno Setup 6.3 o posterior | `build\logs\installer.log` |
 | `8 - Collect OMT logs.bat` | Copia los logs de OMT de hoy para revisarlos | `build\logs\omt\` |
+| `9 - Routing check.bat` | Enrutamiento OMT (redirect) con libomt real: 10 pasos y 50 conexiones, unos 3 min | `build\logs\routing.log` |
+| `10 - Watch a routed source.bat` | Sigue una salida virtual de OMT Matrix Router y anota cada cambio de destino, rechazos y reconexiones | `build\logs\routing_watch_*.log` |
 | `5 - Test source 8ch.bat` | Publica "OMT Test 8ch" hasta cerrar la ventana | |
 
 Requisitos: Visual Studio 2022 con "Desarrollo para el escritorio con C++" (incluye CMake).
@@ -32,7 +34,7 @@ Requisitos: Visual Studio 2022 con "Desarrollo para el escritorio con C++" (incl
 
 ## Automatización
 
-`tests/ci/build.yml` (copiar a `.github/workflows/build.yml` para activarlo) compila, prueba, valida y empaqueta en Windows. macOS solo corre a mano (fase 2). Un tag `v*` crea un release en borrador.
+`.github/workflows/build.yml` compila, prueba, valida y empaqueta en Windows. macOS solo corre a mano (fase 2). Un tag `v*` crea un release en borrador.
 Instalador: `tests/installer` (`Install.bat` dentro del zip, y Inno Setup en CI).
 Plan manual con OBS, vMix y REAPER: `PLAN_DE_PRUEBAS.md`.
 

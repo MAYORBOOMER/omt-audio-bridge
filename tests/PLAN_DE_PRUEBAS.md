@@ -54,3 +54,15 @@ Entrada OMT desde OMT Send y salida Master de vMix hacia OMT Receive, 10 min cad
 
 ## H. Segundo DAW y UI
 B1, B2, C1 y B7 en otro DAW VST3. Revisar en ventana real: menú de fuentes, campo de texto, tema claro/oscuro, escala de Windows a 100, 125 y 150 %.
+
+## I. Enrutamiento (OMT Matrix Router)
+Antes: `9 - Routing check.bat` en PASS. Durante la prueba, dejar abierta `10 - Watch a routed source.bat` apuntando a la salida virtual; al final, `8 - Collect OMT logs.bat`.
+
+| # | Prueba | Se espera |
+|---|---|---|
+| I1 | Salida virtual → OMT Send de REAPER; OMT Receive escucha la salida virtual | Suena; `identity mismatches 0` |
+| I2 | Salida virtual → OBS | Suena |
+| I3 | Cambiar el destino en vivo: Send → otro Send → OBS → Send | Sigue cada cambio en menos de 1 s, sin quedarse en "Conectando" |
+| I4 | Router sin destino, abrir el proyecto y asignarlo después | Empieza a sonar solo |
+| I5 | Destino con tilde (`Batería`) | Suena; si no, anotar el nombre que muestra el router |
+| I6 | Cerrar REAPER con un Receive conectado al router, 5 veces | Se cierra sin congelarse |

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(OMTAudioBridge
-    VERSION 0.1.0
+    VERSION 0.1.1
     DESCRIPTION "Send and receive audio over Open Media Transport (OMT) from a DAW"
     HOMEPAGE_URL "https://github.com/"
     LANGUAGES C CXX)

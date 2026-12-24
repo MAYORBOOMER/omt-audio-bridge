@@ -20,6 +20,11 @@
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
 
+#ifdef _WIN32
+// winmm. Declared here because <windows.h> would bring its macros (near, min...).
+extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int);
+#endif
+
 using namespace omtaudio;
 using Clock = std::chrono::steady_clock;
 
@@ -1439,6 +1444,9 @@ static void testRedirectTracker() {
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    timeBeginPeriod(1);  // like a DAW: the default timer (15.6 ms on some PCs) is too coarse for real time
+#endif
     const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
     // Optional: omtaudio_core_tests quick|full <text> runs only the real-time tests whose name contains <text>.
     const std::string only = argc > 2 ? argv[2] : "";

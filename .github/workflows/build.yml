@@ -89,4 +89,7 @@ jobs:
           path: out
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --draft --generate-notes --repo "$GITHUB_REPOSITORY"
+        # Nothing to do if the release was already published by hand.
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" out/* --draft --generate-notes --repo "$GITHUB_REPOSITORY"

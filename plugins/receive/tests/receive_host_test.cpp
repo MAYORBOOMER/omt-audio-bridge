@@ -29,6 +29,11 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/vst/utility/stringconvert.h"
 
+#ifdef _WIN32
+// winmm. Declared here because <windows.h> would bring its macros (near, min...).
+extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int);
+#endif
+
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
@@ -223,6 +228,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 #ifdef _WIN32
+    timeBeginPeriod(1);  // like a DAW: the default timer (15.6 ms on some PCs) is too coarse for real time
     _putenv_s("OMTAUDIO_BACKEND", "mock");
 #else
     setenv("OMTAUDIO_BACKEND", "mock", 1);

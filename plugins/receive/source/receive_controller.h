@@ -20,6 +20,7 @@ struct UiStatus {
     int channels = 0;
     double sourceRate = 0, hostRate = 0;
     double targetMs = 0, bufferedMs = 0, driftPpm = 0;
+    std::string openedAs;         // address really opened (the source may be announced with another spelling)
     double effectiveTargetMs = 0;  // target the core really uses (>= targetMs; minimum = host block + 15 ms)
     long long underruns = 0, resyncs = 0, frames = 0, jumps = 0;
     int users = 0;

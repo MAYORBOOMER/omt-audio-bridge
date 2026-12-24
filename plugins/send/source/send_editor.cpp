@@ -3,6 +3,7 @@
 
 #include "send_controller.h"
 #include "send_ids.h"
+#include "send_state.h"
 #include "vstgui/lib/cframe.h"
 #include "vstgui/lib/controls/cbuttons.h"
 
@@ -123,7 +124,8 @@ void SendEditor::updateContent() {
 void SendEditor::updateName() {
     SendController* c = ctrl();
     if (getFrame()->getFocusView() != nameEdit_) {  // not while the user types
-        if (nameEdit_->getText().getString() != c->customName()) nameEdit_->setText(c->customName().c_str());
+        const std::string shown = announcedName(c->customName());  // what the network sees ("Mix 2-0" for "Mix 2.0")
+        if (nameEdit_->getText().getString() != shown) nameEdit_->setText(shown.c_str());
         const std::string hint = tr(Str::tx_name_hint, {c->automaticName()});
         if (nameEdit_->getPlaceholderString().getString() != hint) {
             nameEdit_->setPlaceholderString(hint.c_str());
@@ -178,7 +180,7 @@ void SendEditor::updateStatusAndNotice() {
         // Least to most important; the last one wins.
         if (s.hasRoute && !s.running) notice = tr(Str::tx_warn_not_processing);
         if (cut) notice = tr(Str::tx_warn_cut, {std::to_string(s.count), std::to_string(kMaxCh)});
-        if (s.hasRoute && s.name != s.wanted) notice = tr(Str::tx_warn_name_used, {s.wanted, s.name});
+        if (s.hasRoute && !c->shared() && s.name != s.wanted) notice = tr(Str::tx_warn_name_used, {s.wanted, s.name});
         if (overlap) notice = tr(Str::tx_warn_overlap);
         if (s.offline) notice = tr(Str::tx_warn_offline);
         if (!s.backendOk) notice = s.backendError.empty() ? std::string(tr(Str::libomt_missing)) : tr(Str::libomt_missing_why, {s.backendError});

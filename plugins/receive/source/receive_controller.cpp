@@ -249,6 +249,7 @@ tresult PLUGIN_API ReceiveController::notify(IMessage* message) {
     if (a->getFloat("srcRate", d) == kResultOk) s.sourceRate = d;
     if (a->getFloat("hostRate", d) == kResultOk) s.hostRate = d;
     if (a->getFloat("target", d) == kResultOk) s.targetMs = d;
+    s.openedAs = readStringAttr(a, "openedAs");
     if (a->getFloat("effectiveTarget", d) == kResultOk) s.effectiveTargetMs = d;
     if (a->getFloat("buffered", d) == kResultOk) s.bufferedMs = d;
     if (a->getFloat("drift", d) == kResultOk) s.driftPpm = d;

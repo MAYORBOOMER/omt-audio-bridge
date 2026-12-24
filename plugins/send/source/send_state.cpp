@@ -70,11 +70,17 @@ std::string cleanName(const std::string& name, int maxBytes) {
     return out.substr(a, out.find_last_not_of(' ') - a + 1);
 }
 
+std::string announcedName(std::string name) {
+    for (char& c : name)
+        if (c == '.') c = '-';
+    return name;
+}
+
 std::string wantedName(bool shared, const std::string& own, const std::string& group, const std::string& track) {
     std::string n = cleanName(shared ? group : own, kMaxNameBytes);
-    if (shared) return n.empty() ? kDefaultGroupName : n;
+    if (shared) return n.empty() ? kDefaultGroupName : announcedName(n);
     if (n.empty()) n = cleanName(track, kMaxNameBytes);
-    return n.empty() ? kDefaultOwnName : n;
+    return n.empty() ? kDefaultOwnName : announcedName(n);
 }
 
 }  // namespace omtsend

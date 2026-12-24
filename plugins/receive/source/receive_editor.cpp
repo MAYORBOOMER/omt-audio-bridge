@@ -131,7 +131,14 @@ void ReceiveEditor::refreshSources(bool force) {
     if (!c || !sourceMenu_) return;
     std::vector<std::string> found = omtaudio::listSources();
     std::sort(found.begin(), found.end());
-    const std::string& current = c->source();
+    std::string current = c->source();
+    // The saved source may be announced with another spelling, e.g. "pc (batería)"
+    // for "PC (Batería)". The core opens it if there is only one; show it as chosen.
+    if (!current.empty() && std::find(found.begin(), found.end(), current) == found.end()) {
+        const std::string key = omtaudio::sourceNameKey(current);
+        auto same = [&key](const std::string& s) { return omtaudio::sourceNameKey(s) == key; };
+        if (std::count_if(found.begin(), found.end(), same) == 1) current = *std::find_if(found.begin(), found.end(), same);
+    }
     std::vector<std::string> entries = found;
     const bool missing = !current.empty() && std::find(found.begin(), found.end(), current) == found.end();
     if (missing) entries.push_back(current);
@@ -207,7 +214,10 @@ void ReceiveEditor::updateStatusAndNotice() {
         l1 = tr(Str::rx_not_connected);
         notice = tr(Str::rx_warn_select);
     } else {
-        l1 = tr(stateName(s.state)) + std::string(kDot) + s.source;
+        if (s.state == 2 && !s.openedAs.empty() && s.openedAs != s.source)
+            l1 = tr(Str::rx_connected_as, {s.openedAs});  // announced with another spelling
+        else
+            l1 = tr(stateName(s.state)) + std::string(kDot) + s.source;
         kind = s.state == 2 ? StatusKind::Good : s.state == 1 ? StatusKind::Pending : StatusKind::Bad;
         if (s.channels > 0) l1 += kDot + tr(Str::channels_at_rate, {std::to_string(s.channels), fmt("%.0f", s.sourceRate)});
         l2 = tr(Str::rx_stats, {fmt("%.1f", s.bufferedMs), fmt("%.0f", s.targetMs), fmt("%+.1f", s.driftPpm),

@@ -60,6 +60,7 @@ OMT_STR(rx_buses_n, "Bus 1 = canales {0}, bus 2 = {1}, ... bus {2} = {3}.  Activ
 OMT_STR(rx_state_unavailable, "No disponible")
 OMT_STR(rx_state_connecting, "Conectando")
 OMT_STR(rx_state_connected, "Conectado")
+OMT_STR(rx_connected_as, "Conectado como {0}")
 OMT_STR(rx_state_no_signal, "Sin señal")
 OMT_STR(rx_not_connected, "Sin conexión")
 OMT_STR(rx_stats, "Latencia {0} ms (objetivo {1})     deriva {2} ppm     cortes {3}     resinc. {4}     DAW {5} Hz")

@@ -29,6 +29,7 @@ Es un efecto de inserción de 1 a 32 canales. **El audio de la pista no cambia n
 ## Controls / Controles
 
 - **Name** – name on the network, shown as `HOST (Name)`. Empty = automatic: the track name if the DAW provides it, otherwise "DAW Audio" ("Multitrack" for shared sources). / Vacío = nombre de la pista.
+- The name is shown as the network sees it: dots become hyphens ("Mix 2.0" → "Mix 2-0"). Names that differ only in case, accent encoding or `.`/`-` are the same source. / Los puntos se ven como guiones. Los nombres que solo difieren en mayúsculas o en `.`/`-` son la misma fuente.
 - If two *independent* instances want the same name, the second is sent as "Name 2" and the editor says so. / Si el nombre ya está en uso, se agrega un número.
 - **Mode** – independent or shared source.
 - **Channels** – all track channels, 1 (L+R mix at the same level) or 2–32. **First in source** and **Next free** only apply to shared sources.

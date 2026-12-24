@@ -34,7 +34,7 @@ using namespace omtreceive;
 
 namespace {
 
-enum class Scene { Normal, Offline, Prefetch, StereoMix };
+enum class Scene { Normal, Offline, Prefetch, StereoMix, Renamed };
 
 void fakeStatus(ReceiveController* c, Scene scene, int meterCount, int active) {
     const bool offline = scene == Scene::Offline;
@@ -43,6 +43,7 @@ void fakeStatus(ReceiveController* c, Scene scene, int meterCount, int active) {
     IAttributeList* a = msg->getAttributes();
     a->setInt("hasSource", 1);
     a->setString("source", reinterpret_cast<const TChar*>(u"MOCK (Tone 8ch 48k)"));
+    if (scene == Scene::Renamed) a->setString("openedAs", reinterpret_cast<const TChar*>(u"mock (TONE 8ch 48k)"));
     a->setInt("state", 2);
     a->setInt("channels", 8);
     a->setFloat("srcRate", 48000);
@@ -137,6 +138,7 @@ int main(int argc, char** argv) {
             ok = snapshot(Variant::Multi, dir + "/omt_receive_multi" + suffix, Scene::Offline, theme, language) && ok;
             // Round 3: prefetch note (insert) and stereo mix (Multi). Also checks that the texts fit.
             ok = snapshot(Variant::Insert, dir + "/omt_receive_insert_prefetch" + suffix, Scene::Prefetch, theme, language) && ok;
+            ok = snapshot(Variant::Insert, dir + "/omt_receive_insert_renamed" + suffix, Scene::Renamed, theme, language) && ok;
             ok = snapshot(Variant::Multi, dir + "/omt_receive_multi_mix" + suffix, Scene::StereoMix, theme, language) && ok;
         }
     }

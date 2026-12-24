@@ -319,6 +319,7 @@ void ReceiveProcessor::sendStatus() {
     a->setFloat("srcRate", st.sourceSampleRate);
     a->setFloat("hostRate", sampleRate_);
     a->setFloat("target", st.targetLatencyMs);
+    a->setString("openedAs", reinterpret_cast<const TChar*>(u16(st.openedAs).c_str()));
     a->setFloat("effectiveTarget", st.effectiveTargetMs);  // max(requested, host block + 15 ms), core round 3
     a->setFloat("buffered", st.bufferedMs);
     a->setFloat("drift", st.driftPpm);

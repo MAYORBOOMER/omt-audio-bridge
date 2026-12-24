@@ -90,7 +90,7 @@ public:
             int64 v = 0;
             if (a->getInt(k, v) == kResultOk) ints[k] = v;
         }
-        for (const char* k : {"wanted", "name", "address"}) strings[k] = str(a, k);
+        for (const char* k : {"wanted", "name", "address", "openedAs"}) strings[k] = str(a, k);
         const void* d = nullptr;
         uint32 n = 0;
         if (a->getBinary("meters", d, n) == kResultOk && n == sizeof(meters)) std::memcpy(meters, d, n);
@@ -545,6 +545,83 @@ int main(int argc, char** argv) {
               "a shared source never mixes with an independent one of the same name");
         b.groupName(std::string(80, 'x') + "\n");
         CHECK(b.poll().strings["name"].size() == 45, "long names are limited to 45 bytes");
+    }
+
+    // --------------------------------------- names that are the same source
+    std::printf("Spellings of one name (case, accents, dot):\n");
+    {
+        const std::string nfc = "Bater\xC3\xAD" "a", nfd = "Bateri\xCC\x81" "a", upper = "BATER\xC3\x8D" "A";
+        const std::pair<std::string, std::string> pairs[] = {{"Mix 2.0", "Mix 2-0"}, {nfc, upper}, {nfc, nfd}, {"Voz", "VOZ"}};
+        for (const auto& [one, two] : pairs) {
+            Instance a, b;
+            a.create(factory, sendId);
+            b.create(factory, sendId);
+            a.ownName(one);
+            b.ownName(two);
+            a.start();
+            b.start();
+            std::string first = one, second = two + " 2";
+            std::replace(first.begin(), first.end(), '.', '-');
+            CHECK(a.poll().strings["name"] == first && b.poll().strings["name"] == second && a.relay.ints["contributors"] == 1 &&
+                      b.relay.ints["contributors"] == 1,
+                  "independent \"%s\" and \"%s\": \"%s\" and \"%s\"", one.c_str(), two.c_str(), a.relay.strings["name"].c_str(),
+                  b.relay.strings["name"].c_str());
+            b.poll();
+            a.destroy();
+            CHECK(b.poll().strings["name"].size() == second.size() - 2, "  the first one goes: the second takes \"%s\"", b.relay.strings["name"].c_str());
+
+            Instance c, d;
+            for (Instance* t : {&c, &d}) {
+                t->create(factory, sendId);
+                t->setParam(kMode, 1);
+                t->groupName(t == &c ? one : two);
+            }
+            d.setParam(kFirst, firstNorm(3));
+            c.start();
+            d.start();
+            CHECK(c.poll().ints["contributors"] == 2 && d.poll().ints["contributors"] == 2 && c.relay.ints["channels"] == 4 &&
+                      c.relay.strings["name"] == d.relay.strings["name"] && c.relay.strings["name"] == first && c.relay.map[2] == 2,
+                  "  shared: one source \"%s\" with 2 tracks and 4 channels", c.relay.strings["name"].c_str());
+            CHECK(b.poll().strings["name"] == second, "  the independent one steps aside: \"%s\"", b.relay.strings["name"].c_str());
+        }
+        Instance a;
+        a.create(factory, sendId);
+        a.ownName("Mix 2.0");
+        a.start();
+        for (int i = 0; i < 100 && a.poll().strings["address"].empty(); ++i)  // known once the source is open
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(a.relay.strings["name"] == a.relay.strings["wanted"] && "MOCK (" + a.relay.strings["name"] + ")" == a.relay.strings["address"],
+              "a dot alone is not a repeated name; shown as announced: \"%s\"", a.relay.strings["address"].c_str());
+        Instance e, f;
+        for (Instance* t : {&e, &f}) { t->create(factory, sendId); t->setParam(kMode, 1); t->groupName("Grupo"); t->start(); }
+        e.groupName("GRUPO");
+        CHECK(e.poll().strings["name"] == "Grupo" && f.poll().ints["contributors"] == 2, "a new spelling waits while another track has the old one");
+        f.groupName("GRUPO");
+        CHECK(e.poll().strings["name"] == "GRUPO" && f.poll().ints["contributors"] == 2, "when all the tracks have it, the source changes");
+    }
+    std::printf("Audio of two spellings, received with a third one:\n");
+    {
+        Instance a, b;
+        for (Instance* t : {&a, &b}) {
+            t->create(factory, sendId);
+            t->setParam(kMode, 1);
+            t->groupName(t == &a ? "Bater\xC3\xAD" "a 1.0" : "bater\xC3\xAD" "a 1-0");
+        }
+        b.setParam(kFirst, firstNorm(3));
+        a.start();
+        b.start();
+        Recorder r;
+        r.open(factory, multiId, "MOCK (BATER\xC3\x8D" "A 1.0)");
+        realtime(3.5, [&](int i) {
+            a.process(kBlock, sines(300, 100));
+            b.process(kBlock, sines(500, 100));
+            r.pull(i > 250);
+        });
+        CHECK(std::fabs(tone(r.ch[0], 300) - 0.25) < 0.01 && std::fabs(tone(r.ch[2], 500) - 0.25) < 0.01, "ch 1 and 3 from each track (%.3f / %.3f)",
+              tone(r.ch[0], 300), tone(r.ch[2], 500));
+        r.rx.message("OMTR_Poll", {});
+        CHECK(r.rx.relay.strings["openedAs"] == "MOCK (Bater\xC3\xAD" "a 1-0)", "OMT Receive reports the address it opened: \"%s\"",
+              r.rx.relay.strings["openedAs"].c_str());
     }
 
     // ----------------------------------------------------------------- state

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -83,32 +84,45 @@ SendProcessor::Desired SendProcessor::desiredLocked() const {
 ///  3. The rest get "Name 2", "Name 3"... Two sources with one name would
 ///     otherwise overwrite each other's channels in the core. When the name
 ///     becomes free (track deleted, undo), the waiting instance takes it.
+/// "The same name" means the same omtaudio::sourceNameKey(): "Mix 2.0" and
+/// "Mix 2-0", or "Batería" and "BATERÍA", are one source on the network.
 void SendProcessor::resolveLocked(Registry& r) {
     const size_t n = r.list.size();
+    auto keyOf = [](const std::string& s) { return omtaudio::sourceNameKey(s); };
     std::vector<Desired> want(n);
-    std::vector<std::string> name(n);
-    std::set<std::string> taken;
-    for (size_t i = 0; i < n; ++i) want[i] = r.list[i]->desiredLocked();
+    std::vector<std::string> name(n), key(n), currentKey(n);
+    std::set<std::string> taken;  // keys
+    for (size_t i = 0; i < n; ++i) {
+        want[i] = r.list[i]->desiredLocked();
+        key[i] = keyOf(want[i].name);
+        currentKey[i] = keyOf(r.list[i]->actualName_);
+    }
+    // The core opens one source per spelling, so everybody in a shared source
+    // must use the same one: the spelling already in use while some track still
+    // has it, else the one of the first track.
+    std::map<std::string, std::string> spelling;
     for (size_t i = 0; i < n; ++i)
-        if (want[i].shared) taken.insert(name[i] = want[i].name);
+        if (want[i].shared && r.list[i]->actualName_ == want[i].name) spelling.emplace(key[i], want[i].name);
+    for (size_t i = 0; i < n; ++i)
+        if (want[i].shared) {
+            name[i] = spelling.emplace(key[i], want[i].name).first->second;
+            taken.insert(key[i]);
+        }
     // An instance that already has its name keeps it.
     for (size_t i = 0; i < n; ++i)
-        if (!want[i].shared && r.list[i]->actualName_ == want[i].name && taken.insert(want[i].name).second)
-            name[i] = want[i].name;
+        if (!want[i].shared && currentKey[i] == key[i] && taken.insert(key[i]).second) name[i] = want[i].name;
     for (size_t i = 0; i < n; ++i)
-        if (name[i].empty() && taken.insert(want[i].name).second) name[i] = want[i].name;
+        if (name[i].empty() && taken.insert(key[i]).second) name[i] = want[i].name;
     auto suffixed = [&](size_t i, int k) {
         const std::string suffix = " " + std::to_string(k);
         return cleanName(want[i].name, kMaxNameBytes - static_cast<int>(suffix.size())) + suffix;
     };
-    for (size_t i = 0; i < n; ++i) {  // keep the current suffix, so other tracks do not get renamed
-        const std::string& cur = r.list[i]->actualName_;
-        for (int k = 2; name[i].empty() && !cur.empty() && k <= 100; ++k)
-            if (cur == suffixed(i, k) && taken.insert(cur).second) name[i] = cur;
-    }
+    for (size_t i = 0; i < n; ++i)  // keep the current suffix, so other tracks do not get renamed
+        for (int k = 2; name[i].empty() && !currentKey[i].empty() && k <= 100; ++k)
+            if (std::string c = suffixed(i, k); keyOf(c) == currentKey[i] && taken.insert(currentKey[i]).second) name[i] = c;
     for (size_t i = 0; i < n; ++i)
         for (int k = 2; name[i].empty(); ++k)
-            if (std::string c = suffixed(i, k); taken.insert(c).second) name[i] = c;
+            if (std::string c = suffixed(i, k); taken.insert(keyOf(c)).second) name[i] = c;
 
     // Close every source that changes its name before opening new ones: the
     // same name must not be announced twice, not even for a moment.

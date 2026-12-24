@@ -60,6 +60,7 @@ OMT_STR(rx_buses_n, "Bus 1 = ch {0}, bus 2 = ch {1}, ... bus {2} = ch {3}.  Enab
 OMT_STR(rx_state_unavailable, "Unavailable")
 OMT_STR(rx_state_connecting, "Connecting")
 OMT_STR(rx_state_connected, "Connected")
+OMT_STR(rx_connected_as, "Connected as {0}")
 OMT_STR(rx_state_no_signal, "No signal")
 OMT_STR(rx_not_connected, "Not connected")
 OMT_STR(rx_stats, "Latency {0} ms (target {1})     drift {2} ppm     underruns {3}     resyncs {4}     host {5} Hz")

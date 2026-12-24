@@ -6,6 +6,9 @@
 
 #include "analyzer.h"
 #include "generator_loop.h"
+#if defined(_WIN32)
+#include "libomt.h"
+#endif
 
 using namespace omttools;
 
@@ -31,6 +34,7 @@ static const char* kHelp =
     "  --mock             mock backend; --self-test  generator + probe over the mock\n"
     "  --loopback         generator + probe in this process over the real libomt\n"
     "  --verbose          print the core log\n"
+    "  --peer             print the sender information and check our identity marks (Windows)\n"
     "Exit code: 0 pass, 1 fail, 2 bad arguments, 3 libomt or source not available\n";
 
 namespace {
@@ -103,6 +107,38 @@ std::string num(double v, const char* fmt) {
     return b;
 }
 
+#if defined(_WIN32)
+/// Asks libomt itself, outside the core, who is sending. Returns false if the
+/// version text is not "x.y.z; name=<16 hex>; source=<16 hex>".
+bool checkPeer(const std::string& source) {
+    HMODULE lib = GetModuleHandleW(L"libomt.dll");  // already loaded by the core
+    const auto create = lib ? reinterpret_cast<decltype(&omt_receive_create)>(GetProcAddress(lib, "omt_receive_create")) : nullptr;
+    const auto destroy = lib ? reinterpret_cast<decltype(&omt_receive_destroy)>(GetProcAddress(lib, "omt_receive_destroy")) : nullptr;
+    const auto getInfo = lib ? reinterpret_cast<decltype(&omt_receive_getsenderinformation)>(
+                                   GetProcAddress(lib, "omt_receive_getsenderinformation")) : nullptr;
+    if (!create || !destroy || !getInfo) {
+        std::printf("peer:    cannot ask libomt\n");
+        return false;
+    }
+    omt_receive_t* rx = create(source.c_str(), OMTFrameType_Audio, OMTPreferredVideoFormat_UYVY, OMTReceiveFlags_None);
+    OMTSenderInfo info{};
+    for (int i = 0; rx && i < 60 && !info.ProductName[0]; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        getInfo(rx, &info);
+    }
+    if (rx) destroy(rx);
+    const std::string v = info.Version;
+    std::printf("peer:    product \"%s\", manufacturer \"%s\", version \"%s\"\n", info.ProductName, info.Manufacturer, v.c_str());
+    const size_t n = v.find("; name="), s = v.find("; source=");
+    auto hex16 = [&](size_t at) {
+        return v.size() >= at + 16 && v.substr(at, 16).find_first_not_of("0123456789abcdef") == std::string::npos;
+    };
+    return n != std::string::npos && s == n + 23 && v.size() == s + 25 && hex16(n + 7) && hex16(s + 9);
+}
+#else
+bool checkPeer(const std::string&) { return true; }
+#endif
+
 struct Stats {
     double sum = 0, lo = 1e300, hi = -1e300;
     int n = 0;
@@ -123,7 +159,7 @@ int main(int argc, char** argv) {
     Args a(utf8Args(argc, argv),
            {"--source", "--channels", "--first", "--rate", "--block", "--ppm", "--target", "--seconds", "--warmup",
             "--wait", "--max-latency", "--max-speed", "--retarget", "--csv", "--wav"},
-           {"--list", "--any", "--expect-drops", "--mock", "--verbose", "--self-test", "--loopback", "--help"});
+           {"--list", "--any", "--expect-drops", "--mock", "--verbose", "--peer", "--self-test", "--loopback", "--help"});
     std::string want = a.str("--source", "");
     int channels = static_cast<int>(a.num("--channels", 0));
     const int first = static_cast<int>(a.num("--first", 1)) - 1;
@@ -221,6 +257,7 @@ int main(int argc, char** argv) {
     std::printf("source:  \"%s\"  %d ch  %.0f Hz\ndevice:  %d ch from ch %d, %.0f Hz, block %d (%.1f ms), %+.0f ppm, target %.0f ms\n",
                 source.c_str(), inSource, rx->sourceSampleRate(), channels, first + 1, rate, block,
                 1000.0 * block / rate, ppm, target);
+    const bool peerOk = !a.has("--peer") || checkPeer(source);
     std::printf("\n   s  state       latency  buffer  speed ppm  drift ppm  under  resync  jumps  gap err  breaks  silent  peak ch%d\n",
                 first + 1);
 
@@ -281,6 +318,7 @@ int main(int argc, char** argv) {
     Stats latency, buffer, speed, late;
     std::vector<std::pair<double, double>> trend;
     uint64_t under0 = 0, resync0 = 0, under = 0, resync = 0, jumps0 = 0, jumps = 0, lastJumps = 0;
+    uint64_t mismatches = 0, reopened = 0;
     double finalBuffer = 0, effectiveTarget = 0;
     int second = 0, measured = 0, breaks = 0, silent = 0, badGaps = 0, badMap = 0, reconnects = 0, missing = 0;
     bool jumpedBefore = false, wasOut = false, lastGood = false;
@@ -305,6 +343,8 @@ int main(int argc, char** argv) {
             const auto& st = it.st;
             ++second;
             const bool warm = second <= warmup;
+            mismatches = st.identityMismatches;
+            reopened = st.reconnects;
             std::string flags = warm ? "  (warm-up)" : "";
             if (it.maxLateMs > 1000.0 * block / rate) flags += "  [probe late " + num(it.maxLateMs, "%.1f") + " ms]";
             const std::string sig = any ? "-" : std::to_string(r.breaks);
@@ -403,6 +443,8 @@ int main(int argc, char** argv) {
     }
     std::printf("buffer jumps      %llu during the warm-up, %llu after it   (target in use %.1f ms)\n",
                 static_cast<unsigned long long>(jumps0), static_cast<unsigned long long>(jumps), effectiveTarget);
+    std::printf("identity mismatches %llu   connection reopened %llu\n", static_cast<unsigned long long>(mismatches),
+                static_cast<unsigned long long>(reopened));
     std::printf("underruns %llu   resyncs %llu   silent blocks %d   reconnections %d   probe lateness max %s ms\n",
                 static_cast<unsigned long long>(under), static_cast<unsigned long long>(resync), silent, reconnects,
                 num(late.n ? late.hi : NAN, "%.1f").c_str());
@@ -431,6 +473,8 @@ int main(int argc, char** argv) {
             if (missing) fails.push_back("sync pulses missing");
         }
     }
+    if (!peerOk) fails.push_back("the sender does not carry the identity marks");
+    if (mismatches) fails.push_back("another source answered");
     if (badMap) fails.push_back("channels mixed up");
     if (!any && maxLatency > 0 && !(latency.mean() <= maxLatency)) fails.push_back("latency above the limit");
     const double worst = speed.n ? std::max(std::fabs(speed.lo), std::fabs(speed.hi)) : 0;

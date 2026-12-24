@@ -14,8 +14,14 @@ function Stop-Here([int]$Code, [string]$Text) {
     exit $Code
 }
 
-$root = if ($User) { Join-Path $env:LOCALAPPDATA 'Programs\Common\VST3' } else { Join-Path $env:CommonProgramW6432 'VST3' }
+$userRoot = Join-Path $env:LOCALAPPDATA 'Programs\Common\VST3'
+$allRoot = Join-Path $env:CommonProgramW6432 'VST3'
+$root = if ($User) { $userRoot } else { $allRoot }
 $target = Join-Path $root $name
+# A copy of the other kind: DAWs would find both, so say so.
+$other = Join-Path $(if ($User) { $allRoot } else { $userRoot }) $name
+$otherBat = if ($User) { 'Uninstall.bat' } else { 'Uninstall for this user only.bat' }
+$note = if (Test-Path -LiteralPath $other) { "`nNOTE: there is another copy in $other`nTo remove it, run `"$otherBat`"." } else { '' }
 if (-not $Source) { $Source = Join-Path $PSScriptRoot $name }
 
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -29,12 +35,12 @@ if (-not $User -and -not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::A
 
 try {
     if ($Uninstall) {
-        if (-not (Test-Path -LiteralPath $target)) { Stop-Here 0 "Not installed: $target" }
+        if (-not (Test-Path -LiteralPath $target)) { Stop-Here 0 "Not installed: $target$note" }
         # Renaming fails as a whole while a DAW has the plugin loaded, so nothing is left half removed.
         $old = "$target.old-$PID"
         try { Rename-Item -LiteralPath $target -NewName (Split-Path $old -Leaf) } catch { Stop-Here 1 'The plugin is in use. Close your DAW and try again.' }
         Remove-Item -LiteralPath $old -Recurse -Force
-        Stop-Here 0 "Removed: $target"
+        Stop-Here 0 "Removed: $target$note"
     }
 
     $dll = Join-Path $Source 'Contents\x86_64-win\OMT Audio Bridge.vst3'
@@ -55,7 +61,7 @@ try {
     }
     Rename-Item -LiteralPath $new -NewName $name
     if ($old) { Remove-Item -LiteralPath $old -Recurse -Force }
-    Stop-Here 0 "Installed: $target`nOpen your DAW and rescan VST3 plugins. If Windows asks, allow the DAW through the firewall on private networks."
+    Stop-Here 0 "Installed: $target`nOpen your DAW and rescan VST3 plugins. If Windows asks, allow the DAW through the firewall on private networks.$note"
 } catch {
     Stop-Here 1 ("Error: {0}" -f $_.Exception.Message)
 }

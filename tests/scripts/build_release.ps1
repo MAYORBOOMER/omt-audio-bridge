@@ -72,14 +72,22 @@ try {
         # Linker by-products do not belong in the package.
         Get-ChildItem -LiteralPath $dir -Recurse -File | Where-Object { '.exp', '.lib', '.pdb', '.ilk' -contains $_.Extension } | Remove-Item -Force
         $inst = Join-Path $RepoRoot 'tests\installer'
-        foreach ($f in 'install.ps1', 'Install.bat', 'Install for this user only.bat', 'Uninstall.bat', 'README.txt') {
+        foreach ($f in 'install.ps1', 'Install.bat', 'Install for this user only.bat', 'Uninstall.bat', 'Uninstall for this user only.bat', 'README.txt') {
             Copy-Item -LiteralPath (Join-Path $inst $f) -Destination $dir
         }
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'LICENSE') -Destination (Join-Path $dir 'LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md') -Destination $dir
         $zip = "$dir.zip"
         if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-        Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip
+        # Not Compress-Archive: in PowerShell 5.1 it writes "\" inside the zip, which other systems do not read as folders.
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+        try {
+            foreach ($f in Get-ChildItem -LiteralPath $dir -Recurse -File -Force) {
+                $entry = "$name/" + $f.FullName.Substring($dir.Length + 1).Replace('\', '/')
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entry, 'Optimal')
+            }
+        } finally { $archive.Dispose() }
         $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
         Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt') -Encoding ASCII -Value "$hash  $name.zip"
         Say "Package: $zip"

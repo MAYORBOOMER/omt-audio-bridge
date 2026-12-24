@@ -16,7 +16,7 @@ Nombre de fuente: `PC (Nombre)`. Señal de prueba: `5 - Test source 8ch.bat` (ca
 | # | Prueba | Se espera |
 |---|---|---|
 | B1 | OMT Receive Multi, 8 canales a 4 pistas estéreo | Pista 1 = 220/440 Hz, pista 2 = 660/880 Hz... |
-| B2 | 4 pistas con OMT Receive, misma fuente y mismos canales; invertir la fase de una y sumar | Cancelación total; la UI dice 4 instancias, 1 conexión |
+| B2 | 4 pistas con OMT Receive, misma fuente y mismos canales; invertir la fase de una y sumar | Cancelación total; la UI de cada uno dice "1 conexión para los 4 OMT Receive de este DAW" |
 | B3 | B2 con *anticipative FX processing* activado y desactivado (Preferences > Audio > Buffering) | Cancela en ambos. Anotar latencia, `hostTimeAligned` y saltos |
 | B4 | Play, stop, seek y loop de 2 s | Solo un corte breve por salto; B2 sigue cancelando |
 | B5 | Bloque del dispositivo 64, 256, 1024 | Sin underruns con objetivo de 40 ms |

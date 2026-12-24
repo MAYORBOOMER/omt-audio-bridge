@@ -6,6 +6,7 @@ $LogDir = Join-Path $BuildDir 'logs'
 $ToolsDir = Join-Path $BuildDir 'tools\Release'
 $PluginPath = Join-Path $BuildDir 'VST3\Release\OMT Audio Bridge.vst3'
 $script:LogFile = $null
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }   # names with accents from our tools
 
 function Start-Log([string]$Name) {
     New-Item -ItemType Directory -Force -Path $LogDir | Out-Null

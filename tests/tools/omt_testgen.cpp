@@ -12,6 +12,7 @@ static const char* kHelp =
     "  --rate HZ          44100, 48000, 96000... (default 48000)\n"
     "  --block N          samples per block, 16..8192 (default 512)\n"
     "  --ppm X            simulated clock error of the sender\n"
+    "  --copies N         publish N sources from this process: NAME 1, NAME 2...\n"
     "  --tracks N         split the channels among N senders, like DAW tracks\n"
     "  --drop-every S --drop-for S   close and reopen the source (reconnection test)\n"
     "  --seconds S        stop after S seconds (default: until Ctrl+C)\n"
@@ -21,7 +22,7 @@ static const char* kHelp =
 int main(int argc, char** argv) {
     installStopHandler();
     Args a(utf8Args(argc, argv),
-           {"--name", "--channels", "--rate", "--block", "--ppm", "--tracks", "--drop-every", "--drop-for", "--seconds"},
+           {"--name", "--channels", "--rate", "--block", "--ppm", "--tracks", "--copies", "--drop-every", "--drop-for", "--seconds"},
            {"--mock", "--verbose", "--help"});
     GeneratorConfig c;
     c.name = a.str("--name", c.name);
@@ -33,7 +34,9 @@ int main(int argc, char** argv) {
     c.dropEvery = a.num("--drop-every", 0);
     c.dropFor = a.num("--drop-for", 3);
     c.seconds = a.num("--seconds", 0);
+    const int copies = static_cast<int>(a.num("--copies", 1));
     std::string err = a.error();
+    if (err.empty() && (copies < 1 || copies > 16)) err = "--copies must be 1..16";
     if (err.empty() && (c.channels < 1 || c.channels > omtaudio::kMaxChannels)) err = "--channels must be 1..32";
     if (err.empty() && (c.block < 16 || c.block > omtaudio::kMaxBlockSize)) err = "--block must be 16..8192";
     if (err.empty() && (c.rate < 8000 || c.rate > 384000)) err = "--rate must be 8000..384000";
@@ -51,6 +54,14 @@ int main(int argc, char** argv) {
     }
     std::printf("backend: %s\n%d ch, %.0f Hz, block %d, %+.0f ppm, %d sender(s). Ctrl+C to stop.\n",
                 info.description.c_str(), c.channels, c.rate, c.block, c.ppm, c.contributors);
+    std::vector<std::thread> more;  // the extra sources are silent about their status
+    const std::string base = c.name;
+    if (copies > 1) c.name = base + " 1";
+    for (int i = 2; i <= copies; ++i) {
+        GeneratorConfig g = c;
+        g.name = base + " " + std::to_string(i);
+        more.emplace_back([g] { runGenerator(g, stopFlag(), [](double, omtaudio::SenderHandle*, double) {}); });
+    }
     runGenerator(c, stopFlag(), [](double t, omtaudio::SenderHandle* s, double lateMs) {
         if (!s) {
             std::printf("%7.0f s  source closed\n", t);
@@ -62,5 +73,6 @@ int main(int argc, char** argv) {
         }
         std::fflush(stdout);
     });
+    for (auto& t : more) t.join();
     return 0;
 }

@@ -97,6 +97,9 @@ struct ReceiverStatus {
     uint64_t identityMismatches = 0; ///< Times another source answered at this source's address (stale
                                      ///< announcement); its audio is never played, the search goes on.
     uint64_t reconnects = 0;         ///< Connection reopened after a long time without audio.
+    // Added in round 5 (append-only).
+    std::string openedAs;            ///< Address really opened: differs from `source` when the source is
+                                     ///< announced with another spelling (e.g. "pc (batería)" for "PC (Batería)").
 };
 
 /// Snapshot of a sender. Values are shared by every instance writing to the same source.

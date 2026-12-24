@@ -20,6 +20,7 @@ add_library(omtaudio_core STATIC
     src/backend/backend_mock.cpp
     src/backend/source_identity.h
     src/backend/source_identity.cpp
+    src/backend/unicode_tables.inc
     src/platform/dynlib.h
     src/platform/dynlib.cpp
 )

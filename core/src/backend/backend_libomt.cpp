@@ -219,7 +219,7 @@ public:
 
     std::unique_ptr<ISendConn> openSender(const std::string& name) override {
         if (!info_.available) return nullptr;
-        omt_send_t* s = api_.send_create(name.c_str(), OMTQuality_Default);
+        omt_send_t* s = api_.send_create(announcedName(name).c_str(), OMTQuality_Default);
         if (!s) {
             logLine("omt_send_create failed for " + name);
             return nullptr;

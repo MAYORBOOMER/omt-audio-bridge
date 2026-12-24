@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "backend/backend.h"
+#include "backend/source_identity.h"
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
 #include "host_timeline.h"
@@ -379,7 +380,11 @@ SenderRegistry& senders() {
 
 // ------------------------------------------------------------------ handle ---
 
-std::shared_ptr<SenderHandle> SenderHandle::acquire(const std::string& sourceName, int totalChannels) {
+std::shared_ptr<SenderHandle> SenderHandle::acquire(const std::string& requestedName, int totalChannels) {
+    // The source is known by the name it is announced with ("." -> "-", see
+    // source_identity.h), so two spellings of one announced name share a source
+    // instead of announcing the same name twice.
+    const std::string sourceName = detail::announcedName(requestedName);
     auto& reg = detail::senders();
     std::shared_ptr<detail::SenderEngine> eng;
     {

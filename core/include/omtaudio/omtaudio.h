@@ -39,6 +39,13 @@ std::vector<std::string> listSources();
 /// Splits "HOST (Name)" into host and name. Returns false if not in that form.
 bool splitSourceName(const std::string& full, std::string& host, std::string& name);
 
+/// Two source names with the same key are the same source on the network:
+/// SenderHandle announces "." as "-", and Windows shows names with non-ASCII
+/// letters in lower case to other programs. Compare keys, not raw names, to
+/// detect duplicate names among senders ("Mix 2.0" == "mix 2-0", "Batería" ==
+/// "BATERÍA"). Fixed Unicode tables, same result on every system.
+std::string sourceNameKey(const std::string& name);
+
 // ---------------------------------------------------------------- options ---
 
 /// Resampler quality for receivers/senders created after this call.

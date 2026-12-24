@@ -10,7 +10,7 @@ INSTALL
   By hand: copy "OMT Audio Bridge.vst3" (the whole folder) to
   C:\Program Files\Common Files\VST3
 
-UNINSTALL: Uninstall.bat   (per-user copy: Uninstall.bat -User)
+UNINSTALL: Uninstall.bat   (per-user copy: "Uninstall for this user only.bat")
 
 FIREWALL: OMT uses TCP ports 6400-6600 and mDNS (UDP 5353). Allow the DAW on
 private networks if Windows asks.
@@ -24,7 +24,7 @@ INSTALAR
   A mano: copia la carpeta "OMT Audio Bridge.vst3" completa a
   C:\Program Files\Common Files\VST3
 
-DESINSTALAR: Uninstall.bat   (si fue solo para tu usuario: Uninstall.bat -User)
+DESINSTALAR: Uninstall.bat   (si fue solo para tu usuario: "Uninstall for this user only.bat")
 
 FIREWALL: OMT usa los puertos TCP 6400-6600 y mDNS (UDP 5353). Permite el DAW
 en redes privadas si Windows pregunta.

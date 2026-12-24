@@ -6,9 +6,11 @@
 |---|---|---|
 | `1 - Build release.bat` | Compila con VS 2022, corre `ctest`, revisa que los textos de la interfaz quepan (`build\snapshots`), deja el paquete en `out\` | `build\logs\build.log` |
 | `2 - Validate plugin.bat` | Validador del SDK (extendido) y pluginval nivel 8 (lo descarga la primera vez) | `build\logs\validate.log` |
-| `3 - Smoke test libomt.bat` | Núcleo contra libomt real: un proceso, dos procesos, 44.1/48/96 kHz, 32 canales, deriva. Unos 8 min; con `-Quick`, 2 min | `build\logs\smoke.log` |
+| `3 - Smoke test libomt.bat` | Núcleo contra libomt real: un proceso, dos procesos, 44.1/48/96 kHz, 32 canales, deriva, nombres con tildes, identidad del emisor. Unos 8 min; con `-Quick`, 2 min | `build\logs\smoke.log` |
 | `4 - Receive from OBS.bat` | Recibe 60 s de OBS (o de la fuente que se pase como argumento) | `build\logs\obs.log`, `obs.wav` |
 | `6 - Long test 30 min.bat` | Recibe 30 min de una fuente, idealmente de otro PC: cortes, saltos y deriva | `build\logs\long.log`, `long.csv` |
+| `7 - Build installer.bat` | Genera `out\...-Setup.exe` si está Inno Setup 6.3 o posterior | `build\logs\installer.log` |
+| `8 - Collect OMT logs.bat` | Copia los logs de OMT de hoy para revisarlos | `build\logs\omt\` |
 | `5 - Test source 8ch.bat` | Publica "OMT Test 8ch" hasta cerrar la ventana | |
 
 Requisitos: Visual Studio 2022 con "Desarrollo para el escritorio con C++" (incluye CMake).

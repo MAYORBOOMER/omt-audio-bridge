@@ -906,6 +906,18 @@ static void testIdentityTags() {
     CHECK(checkSourceIdentity(v, "omt://192.168.1.20:6400") == PeerIdentity::Ok, "omt:// addresses are not checked");
     const std::string acc = "PC (Fase ñ y acción)";
     CHECK(checkSourceIdentity("0.1.0" + sourceIdentityTags(acc), acc) == PeerIdentity::Ok, "non-ASCII name");
+    // As seen from another program on Windows: lower case and no dots.
+    auto seen = [](const char* sent, const char* shown) {
+        return checkSourceIdentity("0.1.0" + sourceIdentityTags(sent), shown) == PeerIdentity::Ok;
+    };
+    CHECK(seen("PC (BATER\xC3\x8D" "A \xC3\x91 1)", "pc (bater\xC3\xAD" "a \xC3\xB1 1)"), "capital letters with accents");
+    CHECK(seen("PC (\xD0\x93\xD0\x9E\xD0\x9B\xD0\x9E\xD0\xA1)", "pc (\xD0\xB3\xD0\xBE\xD0\xBB\xD0\xBE\xD1\x81)"), "Cyrillic");
+    CHECK(seen("PC (\xE1\xBA\xA4m)", "pc (\xE1\xBA\xA5m)"), "three byte letters");
+    CHECK(seen("PC (Mix v2.0)", "PC (Mix v2-0)"), "dots announced as hyphens");
+    CHECK(seen("PC (\xE3\x83\x9C \xF0\x9F\x8E\xB8 \xC3)", "PC (\xE3\x83\x9C \xF0\x9F\x8E\xB8 \xC3)"), "no case, emoji, broken UTF-8");
+    CHECK(!seen("PC (Bater\xC3\xAD" "a 1)", "pc (bater\xC3\xAD" "a 2)"), "accents, another source");
+    CHECK(!seen("PC (Pa\xC3\xB1o)", "pc (pano)"), "\xC3\xB1 is not n");
+    CHECK(detail::announcedName("Mix v2.0") == "Mix v2-0", "dots never reach libomt");
     // Builds of round 2 of Chat 4 wrote only "; source=<hash of the exact full name>"
     // and compared from "; source=" to the end of the text.
     const std::string legacyTag = sourceIdentityTags(full).substr(sourceIdentityTags(full).find("; source="));
@@ -991,6 +1003,111 @@ static void testSourceGoneDuringRetry() {
     CHECK(st.state == ConnectionState::Connected, "not connected at the end");
 }
 
+// ------------------------------------------------- round 5: source names ---
+static void testSourceNames() {
+    std::printf("[source names: canonical form, old tags, lookup by spelling] (Unicode tables %s)\n",
+                detail::unicodeTablesVersion());
+    using detail::canonicalSourceName;
+    using detail::checkSourceIdentity;
+    using detail::PeerIdentity;
+    using detail::resolveSourceAddress;
+    using detail::sourceIdentityTags;
+    auto seen = [](const std::string& sent, const std::string& shown) {
+        return checkSourceIdentity("0.1.0" + sourceIdentityTags(sent), shown) == PeerIdentity::Ok;
+    };
+    // Letters outside the round-3 table of Chat 4 (it would have blocked these forever).
+    CHECK(seen("PC (\xC8\x98OSEA \xC8\x9A" "AR\xC4\x82)", "pc (\xC8\x99osea \xC8\x9B" "ar\xC4\x83)"), "Romanian S/T comma");
+    CHECK(seen("PC (\xD4\xB1\xD5\x90)", "pc (\xD5\xA1\xD6\x80)"), "Armenian");
+    CHECK(seen("PC (\xE1\x82\xA0)", "pc (\xE2\xB4\x80)"), "Georgian");
+    CHECK(seen("PC (\xEF\xBC\xA1\xEF\xBD\x82)", "pc (\xEF\xBD\x81\xEF\xBD\x82)"), "fullwidth");
+    CHECK(seen("PC (\xE1\xBA\x9E)", "pc (\xC3\x9F)"), "capital sharp s");
+    CHECK(seen("PC (\xC4\xB0stanbul)", "pc (i\xCC\x87stanbul)"), "dotted capital I");
+    // NFC and NFD are the same source; mark order does not matter.
+    CHECK(seen("PC (Bater\xC3\xAD" "a)", "pc (bateri\xCC\x81" "a)"), "NFC sent, NFD seen");
+    CHECK(seen("PC (Bateri\xCC\x81" "a)", "pc (bater\xC3\xAD" "a)"), "NFD sent, NFC seen");
+    CHECK(canonicalSourceName("a\xCC\x81\xCC\xA3") == canonicalSourceName("a\xCC\xA3\xCC\x81"), "combining mark order");
+    CHECK(seen("PC (\xEB\xB2\xA0\xEC\x9D\xB4\xEC\x8A\xA4)",
+               "PC (\xE1\x84\x87\xE1\x85\xA6\xE1\x84\x8B\xE1\x85\xB5\xE1\x84\x89\xE1\x85\xB3)"), "Hangul composed / jamo");
+    // Still different sources.
+    CHECK(!seen("PC (Pa\xC3\xB1o)", "pc (pano)"), "accent is not dropped");
+    CHECK(!seen("PC (\xD0\x93\xD0\xB8\xD1\x82\xD0\xB0\xD1\x80\xD0\xB0)", "pc (\xD0\x91\xD0\xB0\xD1\x81)"), "two Cyrillic names");
+    CHECK(!seen("PC (Bater\xC3\xAD" "a 1)", "pc (bater\xC3\xAD" "a 2)"), "numbered names");
+    // Invalid UTF-8 is kept byte for byte (same on both sides), never crashes.
+    for (const char* bad : {"\xC3", "\xC0\xAF", "\xED\xA0\x80", "\xF5\x80\x80\x80", "x\xFFy", "\xE2\x82"})
+        CHECK(canonicalSourceName(bad) == std::string(bad), "invalid UTF-8 changed");
+    CHECK(canonicalSourceName("\xC3\x89" "\xC3") == "e\xCC\x81" "\xC3", "valid + truncated");
+
+    // Earlier senders. Build of commit 00bb0b3: "name=" = ASCII lower case of the
+    // name, no "id=". Build of Chat 4 round 3: "name=" = its own lower case, no "id=".
+    const std::string full = "STUDIO-PC (Mix)";
+    const std::string now = "0.1.0" + sourceIdentityTags(full);
+    const std::string noId = now.substr(0, now.find("; id=")) + now.substr(now.find("; name="));
+    std::printf("  version text: %s\n", now.c_str());
+    CHECK(now.find("; id=") < now.find("; name=") && now.find("; name=") < now.find("; source="), "tag order");
+    CHECK(checkSourceIdentity(noId, "studio-pc (MIX)") == PeerIdentity::Ok, "sender without id=, same source");
+    CHECK(checkSourceIdentity(noId, "STUDIO-PC (Track 21)") == PeerIdentity::Wrong, "sender without id=, other source");
+    const std::string accName = "PC (BATER\xC3\x8D" "A \xC3\x91)";
+    const std::string accNow = "0.1.0" + sourceIdentityTags(accName);
+    const std::string accChat4 = accNow.substr(0, accNow.find("; id=")) + accNow.substr(accNow.find("; name="));
+    CHECK(checkSourceIdentity(accChat4, "pc (bater\xC3\xAD" "a \xC3\xB1)") == PeerIdentity::Ok,
+          "Chat 4 round 3 sender seen in lower case");
+
+    // Lookup by spelling (the pending item of Chat 4).
+    const std::vector<std::string> list = {"pc (bater\xC3\xAD" "a)", "pc (bajo)", "PC (Mix v2-0)", "PC (Dup)", "PC (DUP)"};
+    CHECK(resolveSourceAddress("PC (Bater\xC3\xAD" "a)", list) == list[0], "case of a non-ASCII name");
+    CHECK(resolveSourceAddress("PC (Bateri\xCC\x81" "a)", list) == list[0], "NFD saved name");
+    CHECK(resolveSourceAddress("PC (Mix v2.0)", list) == list[2], "dot in a saved name");
+    CHECK(resolveSourceAddress("pc (bajo)", list) == "pc (bajo)", "exact name wins");
+    CHECK(resolveSourceAddress("pc (dup)", list) == "pc (dup)", "ambiguous: unchanged");
+    CHECK(resolveSourceAddress("PC (Voz)", list) == "PC (Voz)", "not listed: unchanged");
+    CHECK(resolveSourceAddress("omt://10.0.0.2:6400", list) == "omt://10.0.0.2:6400", "omt:// untouched");
+    CHECK(sourceNameKey("Mix 2.0") == sourceNameKey("mix 2-0") &&
+              sourceNameKey("Bater\xC3\xAD" "a") == sourceNameKey("BATER\xC3\x8D" "A") &&
+              sourceNameKey("Bajo") != sourceNameKey("Bajo 2"),
+          "sourceNameKey");
+}
+
+// End to end with the mock: the sender announces "." as "-", two spellings of
+// one announced name share one source, and a receiver saved with another
+// spelling finds it.
+static void testSourceNamesEndToEnd() {
+    std::printf("[source names end to end: \"Bater\xC3\xAD" "a v1.0\" announced, receiver saved as \"BATER\xC3\x8D" "A V1.0\"]\n");
+    const double host = 48000;
+    const int block = 256;
+    auto a = SenderHandle::acquire("Bater\xC3\xAD" "a v1.0", 2);
+    auto b = SenderHandle::acquire("Bater\xC3\xAD" "a v1-0", 2);  // same announced name: same source
+    a->prepare(host, block);
+    b->prepare(host, block);
+    auto rx = ReceiverHandle::acquire("MOCK (BATER\xC3\x8D" "A V1.0)");
+    rx->prepare(host, block);
+    std::vector<float> s0(block), s1(block), o0(block), o1(block);
+    int64_t n = 0;
+    double firstAudio = -1;
+    runRealtime(host, block, 2.0, [&](int) {
+        for (int i = 0; i < block; ++i) {
+            s0[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * double(n + i) / host));
+            s1[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 660.0 * double(n + i) / host));
+        }
+        const float* pa[1] = {s0.data()};
+        const float* pb[1] = {s1.data()};
+        a->write(0, 1, pa, block, host);
+        b->write(1, 1, pb, block, host);
+        float* d[2] = {o0.data(), o1.data()};
+        rx->read(0, 2, d, block, host);
+        n += block;
+        if (firstAudio < 0 && rms(o0) > 0.1) firstAudio = double(n) / host;
+    });
+    const auto ss = a->status();
+    const auto rs = rx->status();
+    std::printf("  sender name \"%s\", address \"%s\", contributors %d | receiver opened \"%s\", %s, audio after %.2f s, ch1 rms %.3f ch2 rms %.3f\n",
+                ss.name.c_str(), ss.address.c_str(), ss.contributors, rs.openedAs.c_str(), toString(rs.state), firstAudio,
+                rms(o0), rms(o1));
+    CHECK(ss.name == "Bater\xC3\xAD" "a v1-0" && ss.address == "MOCK (Bater\xC3\xAD" "a v1-0)", "announced name");
+    CHECK(ss.contributors == 2, "two spellings must share one source");
+    CHECK(rs.openedAs == "MOCK (Bater\xC3\xAD" "a v1-0)" && rs.state == ConnectionState::Connected, "lookup by spelling");
+    CHECK(rms(o0) > 0.15 && rms(o1) > 0.15, "audio of both spellings");
+}
+
 int main(int argc, char** argv) {
     const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
     // Optional: omtaudio_core_tests quick|full <text> runs only the real-time tests whose name contains <text>.
@@ -1036,6 +1153,8 @@ int main(int argc, char** argv) {
     if (want("testPeerInfo")) testPeerInfo(mock::PeerInfo::Missing);
     if (want("testPeerInfo")) testPeerInfo(mock::PeerInfo::Flicker);
     if (want("testSourceGoneDuringRetry")) testSourceGoneDuringRetry();
+    if (want("testSourceNames")) testSourceNames();
+    if (want("testSourceNamesEndToEnd")) testSourceNamesEndToEnd();
 
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

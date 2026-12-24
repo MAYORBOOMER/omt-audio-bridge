@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "backend/backend.h"
+#include "backend/source_identity.h"
 #include "omtaudio/mock.h"
 #include "platform/dynlib.h"
 
@@ -121,6 +122,8 @@ bool splitSourceName(const std::string& full, std::string& host, std::string& na
     name = full.substr(open + 2, full.size() - open - 3);
     return !host.empty() && !name.empty();
 }
+
+std::string sourceNameKey(const std::string& name) { return detail::canonicalSourceName(name); }
 
 void setResamplerQuality(ResamplerQuality q) { detail::g().quality.store(q); }
 ResamplerQuality resamplerQuality() { return detail::g().quality.load(); }

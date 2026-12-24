@@ -21,6 +21,10 @@ foreach(tool omt_testgen omt_probe)
     omtaudio_bundle_libomt(${tool})   # libomt next to the .exe
 endforeach()
 
+if(WIN32)  # --peer talks to libomt directly
+    target_include_directories(omt_probe PRIVATE ${PROJECT_SOURCE_DIR}/third_party/libomt/include)
+endif()
+
 # Accuracy of the pitch and latency measurements, also close to the sync pulse.
 add_executable(omt_analyzer_test tools/analyzer_test.cpp)
 target_include_directories(omt_analyzer_test PRIVATE tools ${PROJECT_SOURCE_DIR}/core/src)

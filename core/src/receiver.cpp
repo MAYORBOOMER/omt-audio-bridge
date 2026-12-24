@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "backend/backend.h"
+#include "backend/source_identity.h"
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
 #include "host_timeline.h"
@@ -156,6 +157,8 @@ private:
     std::atomic<uint64_t> bufferJumps_{0};
     std::atomic<uint64_t> identityMismatches_{0};
     std::atomic<uint64_t> reconnects_{0};
+    mutable std::mutex addrM_;
+    std::string openedAs_;
     std::atomic<int> blockSeen_{0};  // largest block read since the network thread last looked
     std::atomic<double> usedHostRate_{0.0};
     std::atomic<uint64_t> frames_{0}, underruns_{0}, resyncs_{0};
@@ -357,6 +360,7 @@ void ReceiverEngine::run() {
     bool identityKnown = false;
     auto connectedSince = clock::now();  // start of the current identity wait
     auto lastIdentityCheck = clock::now();
+    auto lastResolve = clock::now();
     auto pauseBeforeReopen = [&](int ms) {
         conn.reset();
         for (int i = 0; i < ms / 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -365,7 +369,17 @@ void ReceiverEngine::run() {
     while (!stop_.load()) {
         if (!conn) {
             IBackend& be = backend();
-            if (be.info().available) conn = be.openReceiver(source_);
+            if (be.info().available) {
+                // OMT looks names up as written; find the announced spelling first
+                // (case, NFC/NFD, "." announced as "-"), see source_identity.h.
+                const std::string addr = resolveSourceAddress(source_, be.discover());
+                if (addr != source_) logLine("\"" + source_ + "\" is announced as \"" + addr + "\"");
+                {
+                    std::lock_guard<std::mutex> lk(addrM_);
+                    openedAs_ = addr;
+                }
+                conn = be.openReceiver(addr);
+            }
             if (!conn) {
                 state_.store(static_cast<int>(ConnectionState::Unavailable));
                 for (int i = 0; i < 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -408,6 +422,20 @@ void ReceiverEngine::run() {
         }
         if (got && !identityKnown && std::chrono::duration<double>(now - connectedSince).count() < kIdentityWaitSec)
             got = false;  // held back: discarded, not delayed
+        if (!got && now - lastFrame > std::chrono::seconds(1) && now - lastResolve > std::chrono::seconds(1)) {
+            // Waiting for audio: has the source appeared under another spelling?
+            lastResolve = now;
+            std::string opened;
+            {
+                std::lock_guard<std::mutex> lk(addrM_);
+                opened = openedAs_;
+            }
+            const std::string addr = resolveSourceAddress(source_, backend().discover());
+            if (addr != opened) {
+                pauseBeforeReopen(0);
+                continue;
+            }
+        }
         if (got) {
             retrySec = kRetrySec;
         } else if (std::chrono::duration<double>(now - lastFrame).count() > retrySec) {
@@ -728,6 +756,10 @@ ReceiverStatus ReceiverEngine::status() const {
     s.bufferJumps = bufferJumps_.load();
     s.identityMismatches = identityMismatches_.load();
     s.reconnects = reconnects_.load();
+    {
+        std::lock_guard<std::mutex> lk(addrM_);
+        s.openedAs = openedAs_;
+    }
     return s;
 }
 

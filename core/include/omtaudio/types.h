@@ -100,6 +100,9 @@ struct ReceiverStatus {
     // Added in round 5 (append-only).
     std::string openedAs;            ///< Address really opened: differs from `source` when the source is
                                      ///< announced with another spelling (e.g. "pc (batería)" for "PC (Batería)").
+    // Added in 0.1.1 (append-only).
+    std::string redirectedTo;        ///< OMT routing: source that `source` sends its receivers to now (OMT Matrix
+                                     ///< Router and similar), the one really heard. Empty = no redirect.
 };
 
 /// Snapshot of a sender. Values are shared by every instance writing to the same source.

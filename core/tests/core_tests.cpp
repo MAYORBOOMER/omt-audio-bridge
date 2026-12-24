@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "backend/redirect_tracker.h"
 #include "backend/source_identity.h"
 #include "cycle_clock.h"
 #include "dsp/resampler.h"
@@ -848,9 +849,10 @@ static void testStalePort(bool otherAnswers, int times = 2) {
     std::vector<float> a(block), b(block), out(block), rec;
     int64_t n = 0;
     double firstAudio = -1;
-    // Back-off while another source answers: 0.2, 0.4, 0.8, 1.6, then 3 s.
+    // Back-off while another source answers: 0.2, 0.4, 0.8, 1.6, then 3 s, each after
+    // 0.25 s of silence in case the news of a redirect is on its way.
     double expectSec = 0;
-    for (int k = 1; k <= times && otherAnswers; ++k) expectSec += std::min(200 << std::min(k - 1, 4), 3000) / 1000.0;
+    for (int k = 1; k <= times && otherAnswers; ++k) expectSec += 0.25 + std::min(200 << std::min(k - 1, 4), 3000) / 1000.0;
     const double runSec = otherAnswers ? std::max(3.0, expectSec + 2.0) : 5.5;
     runRealtime(host, block, runSec, [&](int) {
         for (int i = 0; i < block; ++i) {
@@ -1108,6 +1110,262 @@ static void testSourceNamesEndToEnd() {
     CHECK(rms(o0) > 0.15 && rms(o1) > 0.15, "audio of both spellings");
 }
 
+// ---- OMT routing (omt_send_setredirect) -------------------------------------
+
+/// Three sources with our tag (440, 1000 and 1500 Hz) and a receiver of the
+/// virtual source "MOCK (Router)". Finds which one is heard, block by block.
+struct RoutingRig {
+    static constexpr double host = 48000;
+    static constexpr int block = 480;
+    const double freq[3] = {440, 1000, 1500};
+    std::shared_ptr<SenderHandle> tx[3];
+    std::shared_ptr<ReceiverHandle> rx;
+    std::vector<float> buf = std::vector<float>(block), out = std::vector<float>(block);
+    int64_t n = 0;
+    double heardMs[3] = {};  // per source, since the last run()
+    double silentMs = 0, first[3] = {};
+
+    RoutingRig() {
+        const char* names[3] = {"Voz", "Guitarra", "Intruso"};
+        for (int s = 0; s < 3; ++s) {
+            tx[s] = SenderHandle::acquire(names[s], 1);
+            tx[s]->prepare(host, block);
+        }
+    }
+    ~RoutingRig() {
+        rx.reset();
+        mock::clearRedirects();
+        mock::setRedirectNewsDelayMs(0);
+        mock::misrouteReceivers("", 0);
+    }
+    void listen(const char* source = "MOCK (Router)") {
+        rx.reset();
+        rx = ReceiverHandle::acquire(source);
+        rx->prepare(host, block);
+    }
+    void run(double sec) {
+        silentMs = 0;
+        for (int s = 0; s < 3; ++s) heardMs[s] = 0, first[s] = -1;
+        runRealtime(host, block, sec, [&](int b) {
+            for (int s = 0; s < 3; ++s) {
+                for (int i = 0; i < block; ++i) buf[i] = float(0.3 * std::sin(2 * kPi * freq[s] * double(n + i) / host));
+                const float* p[1] = {buf.data()};
+                tx[s]->write(0, 1, p, block, host);
+            }
+            float* o[1] = {out.data()};
+            rx->read(0, 1, o, block, host);
+            n += block;
+            bool any = false;
+            for (int s = 0; s < 3; ++s) {
+                double re = 0, im = 0;
+                for (int i = 0; i < block; ++i) {
+                    const double w = 0.5 - 0.5 * std::cos(2 * kPi * i / block);  // Hann: no leakage between tones
+                    re += w * out[i] * std::cos(2 * kPi * freq[s] * i / host);
+                    im += w * out[i] * std::sin(2 * kPi * freq[s] * i / host);
+                }
+                if (4 * std::sqrt(re * re + im * im) / block < 0.02) continue;
+                any = true;
+                heardMs[s] += 1000.0 * block / host;
+                if (first[s] < 0) first[s] = b * block / host;
+            }
+            if (!any) silentMs += 1000.0 * block / host;
+        });
+    }
+    void print(const char* what) const {
+        const auto st = rx->status();
+        std::printf("  %-44s heard %4.0f / %4.0f / %4.0f ms, silence %4.0f ms, %s, mismatches %llu, reconnects %llu, to \"%s\"\n",
+                    what, heardMs[0], heardMs[1], heardMs[2], silentMs, toString(st.state),
+                    (unsigned long long)st.identityMismatches, (unsigned long long)st.reconnects, st.redirectedTo.c_str());
+    }
+};
+
+// A virtual source sends the receiver to an OMT Send with another name: it must
+// be heard at once, whatever arrives first (the move or the news of it).
+static void testRedirect(int newsDelayMs) {
+    std::printf("[redirect to an OMT Send, news %+d ms from the move]\n", newsDelayMs);
+    RoutingRig r;
+    mock::setRedirectNewsDelayMs(newsDelayMs);
+    mock::setRedirect("MOCK (Router)", "MOCK (Voz)");
+    r.listen();
+    r.run(1.5);
+    r.print("connect -> Voz");
+    CHECK(r.first[0] >= 0 && r.first[0] < 0.5, "audio after %.2f s", r.first[0]);
+    CHECK(r.heardMs[1] == 0 && r.heardMs[2] == 0, "another source was heard");
+    CHECK(r.rx->status().redirectedTo == "MOCK (Voz)" && r.rx->status().source == "MOCK (Router)", "redirectedTo");
+
+    // Destination changed live, several times.
+    mock::setRedirect("MOCK (Router)", "MOCK (Guitarra)");
+    r.run(1.5);
+    r.print("live -> Guitarra");
+    CHECK(r.first[1] >= 0 && r.first[1] < 0.6 && r.silentMs < 500 && r.heardMs[2] == 0, "live change");
+    CHECK(r.rx->status().redirectedTo == "MOCK (Guitarra)", "redirectedTo after a live change");
+    mock::setRedirect("MOCK (Router)", "MOCK (Voz)");
+    r.run(1.5);
+    r.print("live -> Voz again");
+    CHECK(r.first[0] >= 0 && r.first[0] < 0.6 && r.silentMs < 500, "back to the first destination");
+    const auto st = r.rx->status();
+    CHECK(st.state == ConnectionState::Connected && st.identityMismatches == 0 && st.reconnects == 0, "loop or needless reconnection");
+}
+
+static void testRedirectOther() {
+    std::printf("[redirect: source without tag, chain, fast changes, no destination]\n");
+    RoutingRig r;
+    mock::setRedirect("MOCK (Router)", "MOCK (Tone 2ch 48k)");
+    r.listen();
+    r.run(1.0);
+    CHECK(r.rx->status().state == ConnectionState::Connected && r.rx->numChannels() == 2 && rms(r.out) > 0.1, "untagged destination");
+    mock::setRedirect("MOCK (Second router)", "MOCK (Guitarra)");
+    mock::setRedirect("MOCK (Router)", "MOCK (Second router)");
+    r.run(1.5);
+    r.print("through a second router -> Guitarra");
+    CHECK(r.heardMs[1] > 900 && r.rx->status().redirectedTo == "MOCK (Guitarra)", "chain");
+    for (int i = 0; i < 12; ++i) {
+        mock::setRedirect("MOCK (Router)", i % 2 ? "MOCK (Voz)" : "MOCK (Guitarra)");
+        r.run(0.1);
+    }
+    r.run(1.5);
+    r.print("12 changes in 1.2 s, last -> Voz");
+    CHECK(r.heardMs[0] > 900 && r.heardMs[2] == 0 && r.rx->status().redirectedTo == "MOCK (Voz)", "fast changes");
+    mock::setRedirect("MOCK (Router)", "");
+    r.run(1.5);
+    r.print("destination removed");
+    CHECK(r.heardMs[0] < 200 && r.rx->status().state == ConnectionState::NoSignal && r.rx->status().redirectedTo.empty(), "no destination");
+    mock::setRedirect("MOCK (Router)", "MOCK (Guitarra)");
+    r.run(1.5);
+    r.print("destination again -> Guitarra");
+    CHECK(r.first[1] >= 0 && r.first[1] < 0.6, "destination set again");
+    CHECK(r.rx->status().identityMismatches == 0 && r.rx->status().reconnects == 0, "loop or needless reconnection");
+
+    // libomt 1.0.0.19 ignores every redirect after a first empty one.
+    mock::setRedirect("MOCK (Router)", "");
+    r.listen();
+    r.run(1.0);
+    mock::setRedirect("MOCK (Router)", "MOCK (Voz)");
+    r.run(1.5);
+    r.print("connected before the first destination");
+    CHECK(r.first[0] >= 0 && r.first[0] < 0.6, "redirect lost by libomt: audio after %.2f s", r.first[0]);
+
+    // ... and sometimes says that it follows a change but stays where it was. The
+    // old destination has no tag here: its identity cannot reveal it.
+    mock::failToFollowRedirects(1);
+    mock::setRedirect("MOCK (Router)", "MOCK (Tone 2ch 48k)");
+    r.listen();
+    r.run(1.0);
+    CHECK(r.rx->numChannels() == 2 && rms(r.out) > 0.1, "first destination");
+    mock::setRedirect("MOCK (Router)", "MOCK (Guitarra)");
+    r.run(1.5);
+    r.print("change not followed by libomt -> Guitarra");
+    CHECK(r.first[1] >= 0 && r.first[1] < 0.6 && r.rx->status().redirectedTo == "MOCK (Guitarra)", "change not followed");
+}
+
+// The redirect is legitimate but the DESTINATION has a stale port: another
+// source answers there. Its audio must never be heard.
+static void testRedirectStalePort() {
+    std::printf("[redirect to a source with a stale port]\n");
+    RoutingRig r;
+    mock::setRedirect("MOCK (Router)", "MOCK (Voz)");
+    mock::misrouteReceivers("MOCK (Intruso)", 2);
+    r.listen();
+    r.run(3.5);
+    r.print("connect, 2 wrong answers");
+    CHECK(r.heardMs[2] == 0 && r.heardMs[0] > 1000 && r.rx->status().identityMismatches == 2, "stale port behind a redirect");
+    mock::misrouteReceivers("MOCK (Intruso)", 1);
+    mock::setRedirect("MOCK (Router)", "MOCK (Guitarra)");
+    r.run(3.0);
+    r.print("live change, 1 wrong answer");
+    CHECK(r.heardMs[2] == 0 && r.heardMs[1] > 1000 && r.rx->status().identityMismatches == 3, "stale port after a live change");
+    // Without redirect, a renamed or reused source is still refused.
+    mock::misrouteReceivers("MOCK (Voz)", 1000);
+    r.listen("MOCK (Guitarra)");
+    r.run(2.0);
+    r.print("no redirect, port taken by Voz");
+    CHECK(r.heardMs[0] == 0 && r.heardMs[2] == 0 && r.rx->status().identityMismatches >= 2 && r.rx->status().redirectedTo.empty(),
+          "a reused port must be refused");
+}
+
+static void testRedirectTracker() {
+    std::printf("[redirect tracker: libomt log lines]\n");
+    using detail::PeerIdentity;
+    using detail::RedirectTracker;
+    const auto say = [](const std::string& s) { RedirectTracker::onLogLine(s.c_str()); };
+    const auto by = [](const std::string& full) { return "0.1.1" + detail::sourceIdentityTags(full); };
+    const std::string T = "24/12/2026 10:43:08,[OMTReceive],";
+    auto a = RedirectTracker::create("PC (Router 1)");
+    auto b = RedirectTracker::create("PC (Router 2)");
+    CHECK(a->check(by("PC (Voz)"), nullptr) == PeerIdentity::Wrong, "no redirect: refused");
+    // Not redirects of ours.
+    say("24/12/2026 10:43:08,[OMTRedirect],Redirecting PC (Router 1) to PC (Voz) and monitoring for updates from PC (Router 1)");
+    say("24/12/2026 10:43:08,[OMTMetadata],Invalid XML: ,[OMTReceive],First redirect of PC (Router 1) to PC (Voz)");
+    say(T + "Reconnect: PC (Voz)");
+    say(T + "First redirect of PC (Router 10) to PC (Voz)");
+    say(T + "Skipping redirect to PC (Voz) due to existing side channel.");
+    say("");
+    say("[OMTReceive],First redirect of PC (Router 1) to PC (Voz)");
+    RedirectTracker::onLogLine(nullptr);
+    CHECK(a->changes() == 0 && a->target().empty() && !a->lost(), "unrelated lines");
+    // Other date formats; a name with " to ".
+    say("2026-12-24 10.43.08 p. m.,[OMTReceive],First redirect of PC (Router 1) to PC (Voz to Mix)");
+    CHECK(a->target() == "PC (Voz to Mix)" && a->changes() == 1 && b->changes() == 0, "first redirect: \"%s\"", a->target().c_str());
+    CHECK(a->check(by("PC (Voz to Mix)"), nullptr) == PeerIdentity::Ok, "target accepted");
+    CHECK(a->check(by("PC (Otra)"), nullptr) == PeerIdentity::Wrong, "another source at the target's port refused");
+    CHECK(a->check("31.0.0", nullptr) == PeerIdentity::Ok, "target without tag accepted");
+    CHECK(a->check(by("PC (Router 1)"), nullptr) == PeerIdentity::Pending, "the source before the move, just after it");
+    say(T + "Redirecting PC (Router 1) to OTRO-PC (Bajo)");
+    CHECK(a->check(by("OTRO-PC (Bajo)"), nullptr) == PeerIdentity::Ok &&
+              a->check(by("PC (Voz to Mix)"), nullptr) == PeerIdentity::Pending, "live change to another computer");
+    say(T + "Redirecting PC (Router 1) to OTRO-PC (Bajo)");
+    CHECK(a->changes() == 2, "repeated line");
+    say(T + "Redirecting PC (Router 1) to omt://10.0.0.5:6400");
+    CHECK(a->check(by("X (Y)"), nullptr) == PeerIdentity::Ok, "omt:// target cannot be checked");
+    say(T + "Redirecting PC (Router 1) to ");
+    CHECK(a->target().empty() && a->changes() == 4 && a->check(by("PC (Router 1)"), nullptr) == PeerIdentity::Ok, "no destination");
+    say(T + "Skipping redirect to PC (Voz) due to existing side channel.");
+    CHECK(!a->lost(), "normal skip");
+    say(T + "First redirect of PC (Router 2) to ");
+    CHECK(!b->lost() && b->changes() == 0, "first redirect empty");
+    say(T + "Skipping redirect to  due to existing side channel.");
+    CHECK(!b->lost(), "empty skip");
+    say(T + "Skipping redirect to PC (Voz) due to existing side channel.");
+    CHECK(b->lost() && !a->lost(), "lost redirect");
+    auto side = RedirectTracker::create("PC (Router 3)");
+    say(T + "First redirect of PC (Router 3) to PC (Voz)");
+    say(T + "First redirect of PC (Router 3) to PC (Voz)");
+    CHECK(!side->lost() && side->changes() == 1, "broken side connection, no change yet");
+    say(T + "Redirecting PC (Router 3) to PC (Bajo)");
+    CHECK(side->lost(), "broken side connection: change not followed");
+    // Windows: log text in the ANSI code page. Here: Latin-1, the rest as "?".
+    RedirectTracker::setLogEncodingForTests(
+        [](const std::string& s) {
+            std::string o;
+            for (size_t i = 0; i < s.size(); ++i) {
+                const auto c = static_cast<unsigned char>(s[i]);
+                if (c < 0x80) o += s[i];
+                else if (c == 0xC3 && i + 1 < s.size()) o += static_cast<char>(static_cast<unsigned char>(s[++i]) + 0x40);
+                else if (c >= 0xC0) o += '?';
+            }
+            return o;
+        },
+        [](const std::string& s) {
+            std::string o;
+            for (char ch : s) {
+                const auto c = static_cast<unsigned char>(ch);
+                if (c < 0x80) { o += ch; continue; }
+                o += static_cast<char>(0xC0 | (c >> 6));
+                o += static_cast<char>(0x80 | (c & 0x3F));
+            }
+            return o;
+        });
+    auto w = RedirectTracker::create("PC (Mon\xC3\xADtor)");
+    say(T + "First redirect of PC (Mon\xEDtor) to PC (Bater\xED" "a)");
+    CHECK(w->target() == "PC (Bater\xC3\xAD" "a)" && w->check(by("PC (Bater\xC3\xAD" "a)"), nullptr) == PeerIdentity::Ok, "ANSI log text");
+    const std::string golos = "PC (\xD0\x93\xD0\xBE\xD0\xBB\xD0\xBE\xD1\x81)", other = "PC (\xD0\x91\xD0\xB0\xD1\x81)";
+    const RedirectTracker::Discover list = [&] { return std::vector<std::string>{"PC (Voz)", other, golos}; };
+    say(T + "Redirecting PC (Mon\xEDtor) to PC (\?\?\?\?\?)");
+    CHECK(w->check(by(other), list) == PeerIdentity::Wrong, "lost characters: another source still refused");
+    CHECK(w->check(by(golos), list) == PeerIdentity::Ok && w->target() == golos, "lost characters: name recovered from the list");
+    RedirectTracker::setLogEncodingForTests(nullptr, nullptr);
+}
+
 int main(int argc, char** argv) {
     const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
     // Optional: omtaudio_core_tests quick|full <text> runs only the real-time tests whose name contains <text>.
@@ -1155,6 +1413,11 @@ int main(int argc, char** argv) {
     if (want("testSourceGoneDuringRetry")) testSourceGoneDuringRetry();
     if (want("testSourceNames")) testSourceNames();
     if (want("testSourceNamesEndToEnd")) testSourceNamesEndToEnd();
+    if (want("testRedirectTracker")) testRedirectTracker();
+    for (int d : {0, 100, -100})
+        if (want("testRedirect")) testRedirect(d);
+    if (want("testRedirectOther")) testRedirectOther();
+    if (want("testRedirectStalePort")) testRedirectStalePort();
 
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", gFailures);
     return gFailures ? 1 : 0;

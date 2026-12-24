@@ -30,6 +30,22 @@ void setTestFrameSize(int samples);
 /// empty `to` they reach nobody and stay silent.
 void misrouteReceivers(const std::string& to, int times);
 
+/// OMT routing: makes `from` ("MOCK (<name>)", no SenderHandle needed) a virtual
+/// source that sends its receivers to `to`: a SenderHandle source, a test source
+/// (which has no identity tag, like OBS or vMix) or another virtual source. An
+/// empty `to` = no destination. Call it again to change it live; receivers follow
+/// like libomt 1.0.0.19 does, including its error when the first destination seen
+/// is empty. A pending misrouteReceivers() applies to the connection to `to`.
+void setRedirect(const std::string& from, const std::string& to);
+void clearRedirects();
+/// The next `times` receivers of a virtual source follow the first destination but
+/// not the changes, although libomt says so (its error of the side connection,
+/// see redirect_tracker.h).
+void failToFollowRedirects(int times);
+/// When the core learns about a redirect, relative to the move itself: > 0 after
+/// it, < 0 before it (ms). Default 0.
+void setRedirectNewsDelayMs(int ms);
+
 /// What mock receivers report about the sender's identity (sender information):
 /// Normal = known and right; Missing = never received (like some third-party
 /// senders); Flicker = unknown for 0.25 s every 0.5 s while audio keeps flowing.

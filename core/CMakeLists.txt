@@ -21,6 +21,8 @@ add_library(omtaudio_core STATIC
     src/backend/source_identity.h
     src/backend/source_identity.cpp
     src/backend/unicode_tables.inc
+    src/backend/redirect_tracker.h
+    src/backend/redirect_tracker.cpp
     src/platform/dynlib.h
     src/platform/dynlib.cpp
 )

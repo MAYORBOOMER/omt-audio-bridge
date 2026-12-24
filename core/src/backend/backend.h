@@ -36,6 +36,16 @@ public:
     /// Waits up to timeoutMs. Returns true with an audio frame.
     virtual bool receiveAudio(AudioFrameView& out, int timeoutMs) = 0;
     virtual int64_t bytesReceived() { return 0; }
+
+    // OMT routing (see redirect_tracker.h). identity() already takes it into account.
+    /// false: redirects cannot be known on this connection.
+    virtual bool reportsRedirects() const { return false; }
+    /// Increases every time the source sends its receivers somewhere else.
+    virtual uint32_t redirectChanges() const { return 0; }
+    /// Source that the receiver was moved to; empty = none.
+    virtual std::string redirectedTo() const { return {}; }
+    /// A redirect was missed: only a new connection can follow it.
+    virtual bool redirectLost() const { return false; }
 };
 
 class ISendConn {
@@ -59,6 +69,13 @@ public:
     /// A new source is announced only after living this long, so names that a
     /// DAW gives for an instant while it loads a project never reach the network.
     virtual int announceDelayMs() const { return 0; }
+
+    /// May a receiver of `address` be opened now? false: not listed, or listed so
+    /// recently that opening is not safe yet (see LibOmtBackend::readyToOpen).
+    /// Uses the result of the last discover().
+    virtual bool readyToOpen(const std::string& /*address*/) { return true; }
+    /// false if discover() no longer lists `address` and it needs to be listed.
+    virtual bool stillListed(const std::string& /*address*/) { return true; }
 };
 
 /// The process-wide backend (created on first use, never destroyed: libomt is

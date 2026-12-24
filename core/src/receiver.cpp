@@ -159,6 +159,7 @@ private:
     std::atomic<uint64_t> reconnects_{0};
     mutable std::mutex addrM_;
     std::string openedAs_;
+    std::string redirectedTo_;
     std::atomic<int> blockSeen_{0};  // largest block read since the network thread last looked
     std::atomic<double> usedHostRate_{0.0};
     std::atomic<uint64_t> frames_{0}, underruns_{0}, resyncs_{0};
@@ -352,15 +353,26 @@ void ReceiverEngine::run() {
     //    always Ok, so they can never be blocked by this.
     //  - Identity not known yet (sender info not received): audio is held back
     //    for at most 0.3 s after connecting or after a gap, then accepted.
+    //  - OMT routing (redirect_tracker.h): a virtual source may move us to
+    //    another one, now or later. libomt does it; identity() then compares with
+    //    the new source. The news of the move can come a little after the new
+    //    source answers, so a wrong answer is final only after kNewsSec, silent
+    //    meanwhile. For kWatchSec after a move every frame is checked.
     constexpr double kRetrySec = 3.0, kMaxRetrySec = 30.0;  // without audio
     constexpr double kIdentityWaitSec = 0.3;
     constexpr int kMaxWrongWaitMs = 3000;
+    constexpr double kNewsSec = 0.25, kWatchSec = 2.0;
     double retrySec = kRetrySec;
     int wrongPeers = 0;               // consecutive wrong answers (for the back-off)
     bool identityKnown = false;
     auto connectedSince = clock::now();  // start of the current identity wait
     auto lastIdentityCheck = clock::now();
     auto lastResolve = clock::now();
+    uint32_t redirectChanges = 0;
+    std::string lastTarget;              // kept across reconnections
+    auto lastMove = clock::now() - std::chrono::seconds(10);
+    bool wrongAnswer = false;            // wrong, waiting for news
+    auto wrongSince = clock::now();
     auto pauseBeforeReopen = [&](int ms) {
         conn.reset();
         for (int i = 0; i < ms / 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -373,11 +385,24 @@ void ReceiverEngine::run() {
                 // OMT looks names up as written; find the announced spelling first
                 // (case, NFC/NFD, "." announced as "-"), see source_identity.h.
                 const std::string addr = resolveSourceAddress(source_, be.discover());
+                if (!be.readyToOpen(addr)) {
+                    // Not announced (yet), or only just now: wait for it.
+                    state_.store(static_cast<int>(everReceived ? ConnectionState::NoSignal : ConnectionState::Connecting));
+                    {
+                        std::lock_guard<std::mutex> lk(addrM_);
+                        redirectedTo_.clear();
+                    }
+                    for (int i = 0; i < 5 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    continue;
+                }
                 if (addr != source_) logLine("\"" + source_ + "\" is announced as \"" + addr + "\"");
                 {
                     std::lock_guard<std::mutex> lk(addrM_);
                     openedAs_ = addr;
+                    redirectedTo_.clear();
                 }
+                redirectChanges = 0;
+                wrongAnswer = false;
                 conn = be.openReceiver(addr);
             }
             if (!conn) {
@@ -395,12 +420,43 @@ void ReceiverEngine::run() {
         const auto now = clock::now();
         const bool afterGap = got && now - lastFrame > std::chrono::milliseconds(150);
 
+        if (conn->redirectLost()) {
+            logLine("\"" + source_ + "\": new destination not followed by libomt; connecting again");
+            pauseBeforeReopen(0);
+            continue;
+        }
+        if (const uint32_t rc = conn->redirectChanges(); rc != redirectChanges) {
+            // Moved to another source: its identity is not known yet.
+            redirectChanges = rc;
+            const std::string target = conn->redirectedTo();
+            {
+                std::lock_guard<std::mutex> lk(addrM_);
+                redirectedTo_ = target;
+            }
+            identityKnown = false;
+            connectedSince = lastMove = now;
+            if (target != lastTarget) {  // not when the same one is only found again
+                logLine("\"" + source_ + "\" " + (target.empty() ? "is not redirected any more" : "is redirected to \"" + target + "\""));
+                lastTarget = target;
+                wrongPeers = 0;
+                retrySec = kRetrySec;
+            }
+        }
+
         // Is it the right source? libomt reconnects by itself too, so look again
         // after any gap and from time to time.
-        if (!identityKnown || afterGap || now - lastIdentityCheck > std::chrono::milliseconds(200)) {
+        if (!identityKnown || afterGap || now - lastIdentityCheck > std::chrono::milliseconds(200) ||
+            now - lastMove < std::chrono::duration<double>(kWatchSec)) {
             lastIdentityCheck = now;
             const PeerIdentity id = conn->identity();
+            if (id != PeerIdentity::Wrong) wrongAnswer = false;
             if (id == PeerIdentity::Wrong) {
+                if (!wrongAnswer) {
+                    wrongAnswer = true;
+                    wrongSince = now;
+                }
+                identityKnown = false;
+                if (conn->reportsRedirects() && now - wrongSince < std::chrono::duration<double>(kNewsSec)) continue;
                 ++wrongPeers;
                 identityMismatches_.fetch_add(1, std::memory_order_relaxed);
                 logLine("\"" + source_ + "\": another source answered; searching again (" + std::to_string(wrongPeers) + ")");
@@ -418,6 +474,11 @@ void ReceiverEngine::run() {
             } else {
                 identityKnown = true;
                 if (got) wrongPeers = 0;
+                if (redirectChanges != 0) {  // the check may have completed the name
+                    std::string target = conn->redirectedTo();
+                    std::lock_guard<std::mutex> lk(addrM_);
+                    redirectedTo_ = std::move(target);
+                }
             }
         }
         if (got && !identityKnown && std::chrono::duration<double>(now - connectedSince).count() < kIdentityWaitSec)
@@ -431,14 +492,15 @@ void ReceiverEngine::run() {
                 opened = openedAs_;
             }
             const std::string addr = resolveSourceAddress(source_, backend().discover());
-            if (addr != opened) {
+            // Another spelling, or gone (then wait for it to come back, see readyToOpen).
+            if (addr != opened || !backend().stillListed(opened)) {
                 pauseBeforeReopen(0);
                 continue;
             }
         }
         if (got) {
             retrySec = kRetrySec;
-        } else if (std::chrono::duration<double>(now - lastFrame).count() > retrySec) {
+        } else if (std::chrono::duration<double>(now - std::max(lastFrame, lastMove)).count() > retrySec) {
             retrySec = std::min(retrySec * 2, kMaxRetrySec);
             logLine("\"" + source_ + "\": no audio; searching again");
             if (everReceived) state_.store(static_cast<int>(ConnectionState::NoSignal));
@@ -759,6 +821,7 @@ ReceiverStatus ReceiverEngine::status() const {
     {
         std::lock_guard<std::mutex> lk(addrM_);
         s.openedAs = openedAs_;
+        s.redirectedTo = redirectedTo_;
     }
     return s;
 }

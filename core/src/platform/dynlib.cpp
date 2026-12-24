@@ -84,6 +84,23 @@ std::string getEnv(const char* name) {
     return toUtf8(v);
 }
 
+std::string toSystemText(const std::string& utf8) {
+    const std::wstring w = toWide(utf8);
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_ACP, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_ACP, 0, w.c_str(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::string fromSystemText(const std::string& text) {
+    if (text.empty()) return {};
+    const int n = MultiByteToWideChar(CP_ACP, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, text.c_str(), static_cast<int>(text.size()), w.data(), n);
+    return toUtf8(w);
+}
+
 #else  // POSIX (macOS, Linux)
 
 LibHandle loadLibrary(const std::string& path, std::string& error) {
@@ -124,6 +141,9 @@ std::string getEnv(const char* name) {
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();
 }
+
+std::string toSystemText(const std::string& utf8) { return utf8; }
+std::string fromSystemText(const std::string& text) { return text; }
 
 #endif
 

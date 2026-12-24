@@ -23,6 +23,8 @@
 //   id     = FNV-1a 64 of canonicalSourceName(name)         (round 5, compared first)
 //   name   = FNV-1a 64 of the name, lower case, no dots    (rounds 4 and 3 of Chat 4)
 //   source = FNV-1a 64 of the full "HOST (Name)" as is     (first version)
+// When a virtual source redirects the receiver (OMT routing), the name to compare
+// with is the destination's: see redirect_tracker.h.
 // Only the source NAME matters: only sources of the same host can take over a
 // stale port, and those always have a different name.
 #pragma once

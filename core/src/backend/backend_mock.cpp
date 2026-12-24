@@ -12,6 +12,8 @@
 #include <thread>
 
 #include "backend/backend.h"
+#include "backend/redirect_tracker.h"
+#include "backend/source_identity.h"
 #include "omtaudio/mock.h"
 
 namespace omtaudio::detail {
@@ -165,26 +167,64 @@ private:
     std::vector<float> buf_;
 };
 
+/// Virtual sources (mock::setRedirect).
+struct Routes {
+    std::mutex m;
+    std::map<std::string, std::string> to;
+    std::atomic<uint32_t> version{0};
+    std::atomic<int> newsDelayMs{0};
+    std::atomic<int> brokenSides{0};
+    static Routes& get() {
+        static Routes* r = new Routes;  // leaked on purpose
+        return *r;
+    }
+    bool find(const std::string& from, std::string& dest) {
+        std::lock_guard<std::mutex> lk(m);
+        const auto it = to.find(from);
+        if (it == to.end()) return false;
+        dest = it->second;
+        return true;
+    }
+    /// Final destination of `from`, through other virtual sources.
+    std::string follow(std::string from) {
+        std::string dest;
+        for (int i = 0; i < 8 && find(from, dest); ++i) from = dest;
+        return from;
+    }
+};
+
 class BusReceive final : public IReceiveConn {
 public:
-    explicit BusReceive(const std::string& addr, bool wrong = false) : sub_(std::make_shared<Subscriber>()), wrong_(wrong) {
-        Bus::get().subscribe(addr, sub_);
+    explicit BusReceive(const std::string& addr) : asked_(addr), redirects_(RedirectTracker::create(addr)) {
+        connectTo(asked_);
     }
+    bool reportsRedirects() const override { return true; }
+    uint32_t redirectChanges() const override { return redirects_->changes(); }
+    std::string redirectedTo() const override { return redirects_->target(); }
+    bool redirectLost() const override { return redirects_->lost(); }
     PeerIdentity identity() override {
-        if (wrong_) return PeerIdentity::Wrong;
+        // Only sources made with SenderHandle carry our tag.
+        const auto senders = Bus::get().senders();
+        const bool tagged = std::find(senders.begin(), senders.end(), peer_) != senders.end();
+        const auto id = redirects_->check(tagged ? "mock" + sourceIdentityTags(peer_) : std::string(),
+                                          [] { return Bus::get().senders(); });
+        if (id == PeerIdentity::Wrong) return id;
         switch (gPeerInfo.load()) {
             case 1: return PeerIdentity::Pending;
             case 2: {
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now().time_since_epoch()).count();
-                return (ms % 500) < 250 ? PeerIdentity::Pending : PeerIdentity::Ok;
+                return (ms % 500) < 250 ? PeerIdentity::Pending : id;
             }
-            default: return PeerIdentity::Ok;
+            default: return id;
         }
     }
     bool receiveAudio(AudioFrameView& out, int timeoutMs) override {
+        followRoute();
+        if (tone_) return tone_->receiveAudio(out, std::min(timeoutMs, 10));
         std::unique_lock<std::mutex> lk(sub_->m);
-        if (!sub_->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] { return !sub_->q.empty(); }))
+        // Short waits: a change of route must be noticed in the meantime.
+        if (!sub_->cv.wait_for(lk, std::chrono::milliseconds(std::min(timeoutMs, 10)), [&] { return !sub_->q.empty(); }))
             return false;
         cur_ = std::move(sub_->q.front());
         sub_->q.pop_front();
@@ -199,9 +239,78 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    void connectTo(const std::string& addr) {
+        peer_ = addr;
+        std::string dest;
+        if (!Routes::get().find(addr, dest)) {  // a real source: its announcement may be stale
+            std::lock_guard<std::mutex> lk(gMisrouteM);
+            if (gMisrouteTimes > 0) {
+                --gMisrouteTimes;
+                peer_ = gMisrouteTo;
+            }
+        }
+        tone_.reset();
+        sub_ = std::make_shared<Subscriber>();
+        for (const auto& t : kTestSources)
+            if (peer_ == t.name) tone_ = std::make_unique<ToneReceive>(t.channels, t.rate);
+        if (!tone_) Bus::get().subscribe(peer_, sub_);
+    }
+    void say(const std::string& message, Clock::time_point when) {
+        news_.push_back({"24/12/2026 10:00:00,[OMTReceive]," + message, when});
+    }
+    /// What libomt does when the source sends <OMTRedirect>, with its log lines.
+    void followRoute() {
+        const auto now = Clock::now();
+        const uint32_t v = Routes::get().version.load();
+        if (v != routesSeen_) {
+            routesSeen_ = v;
+            std::string dest;
+            const bool virtualSource = Routes::get().find(asked_, dest);
+            if (virtualSource) dest = dest.empty() ? dest : Routes::get().follow(dest);
+            if (virtualSource && (!everRedirected_ || dest != dest_)) {
+                const int delay = Routes::get().newsDelayMs.load();
+                if (stuck_) {
+                    say("Skipping redirect to " + dest + " due to existing side channel.", now);
+                } else {
+                    say((everRedirected_ ? "Redirecting " : "First redirect of ") + asked_ + " to " + dest,
+                        now + std::chrono::milliseconds(std::max(delay, 0)));
+                    stuck_ = !everRedirected_ && dest.empty();
+                    move_ = !brokenSide_;
+                    moveAt_ = now + std::chrono::milliseconds(std::max(-delay, 0));
+                }
+                if (!everRedirected_ && Routes::get().brokenSides.load() > 0) {
+                    Routes::get().brokenSides.fetch_sub(1);
+                    brokenSide_ = true;
+                    say("First redirect of " + asked_ + " to " + dest, now);
+                }
+                everRedirected_ = true;
+                dest_ = dest;
+            }
+        }
+        while (!news_.empty() && news_.front().when <= now) {
+            RedirectTracker::onLogLine(news_.front().line.c_str());
+            news_.pop_front();
+        }
+        if (move_ && moveAt_ <= now) {
+            move_ = false;
+            connectTo(dest_.empty() ? asked_ : dest_);
+        }
+    }
+
+    const std::string asked_;
+    const std::shared_ptr<RedirectTracker> redirects_;
+    std::string peer_;  // who answers
     std::shared_ptr<Subscriber> sub_;
-    const bool wrong_;
+    std::unique_ptr<ToneReceive> tone_;
     Frame cur_;
+    uint32_t routesSeen_ = 0;
+    bool everRedirected_ = false, stuck_ = false, brokenSide_ = false, move_ = false;
+    std::string dest_;
+    Clock::time_point moveAt_{};
+    struct News { std::string line; Clock::time_point when; };
+    std::deque<News> news_;
 };
 
 class MockSend final : public ISendConn {
@@ -232,18 +341,15 @@ public:
         std::vector<std::string> v;
         for (const auto& t : kTestSources) v.emplace_back(t.name);
         for (auto& s : Bus::get().senders()) v.push_back(s);
+        auto& routes = Routes::get();
+        std::lock_guard<std::mutex> lk(routes.m);
+        for (auto& kv : routes.to)
+            if (std::find(v.begin(), v.end(), kv.first) == v.end()) v.push_back(kv.first);
         return v;
     }
     std::unique_ptr<IReceiveConn> openReceiver(const std::string& address) override {
         for (const auto& t : kTestSources)
             if (address == t.name) return std::make_unique<ToneReceive>(t.channels, t.rate);
-        {
-            std::lock_guard<std::mutex> lk(gMisrouteM);
-            if (gMisrouteTimes > 0) {
-                --gMisrouteTimes;
-                return std::make_unique<BusReceive>(gMisrouteTo, !gMisrouteTo.empty());
-            }
-        }
         return std::make_unique<BusReceive>(address);  // waits for a mock sender with that address
     }
     std::unique_ptr<ISendConn> openSender(const std::string& name) override {
@@ -267,6 +373,20 @@ void misrouteReceivers(const std::string& to, int times) {
     detail::gMisrouteTo = to;
     detail::gMisrouteTimes = times;
 }
+void setRedirect(const std::string& from, const std::string& to) {
+    auto& r = detail::Routes::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    r.to[from] = to;
+    r.version.fetch_add(1);
+}
+void clearRedirects() {
+    auto& r = detail::Routes::get();
+    std::lock_guard<std::mutex> lk(r.m);
+    r.to.clear();
+    r.version.fetch_add(1);
+}
+void failToFollowRedirects(int times) { detail::Routes::get().brokenSides.store(times); }
+void setRedirectNewsDelayMs(int ms) { detail::Routes::get().newsDelayMs.store(ms); }
 std::vector<std::string> testSources() {
     std::vector<std::string> v;
     for (const auto& t : detail::kTestSources) v.emplace_back(t.name);

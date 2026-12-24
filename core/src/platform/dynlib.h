@@ -30,4 +30,10 @@ std::string hostName();
 /// Read an environment variable (UTF-8). Empty if unset.
 std::string getEnv(const char* name);
 
+/// UTF-8 <-> the encoding of the text that libomt gives to callbacks. .NET passes
+/// it in the ANSI code page on Windows (characters outside it are lost: "?" or a
+/// similar letter) and as UTF-8 elsewhere.
+std::string toSystemText(const std::string& utf8);
+std::string fromSystemText(const std::string& text);
+
 }  // namespace omtaudio::detail::platform

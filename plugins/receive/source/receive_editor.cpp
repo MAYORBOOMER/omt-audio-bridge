@@ -214,7 +214,10 @@ void ReceiveEditor::updateStatusAndNotice() {
         l1 = tr(Str::rx_not_connected);
         notice = tr(Str::rx_warn_select);
     } else {
-        if (s.state == 2 && !s.openedAs.empty() && s.openedAs != s.source)
+        if (!s.redirectedTo.empty()) {  // the menu shows the router's output; here, where it leads
+            const std::string routed = tr(Str::rx_routed_to, {s.redirectedTo});
+            l1 = s.state == 2 ? routed : tr(stateName(s.state)) + std::string(kDot) + routed;
+        } else if (s.state == 2 && !s.openedAs.empty() && s.openedAs != s.source)
             l1 = tr(Str::rx_connected_as, {s.openedAs});  // announced with another spelling
         else
             l1 = tr(stateName(s.state)) + std::string(kDot) + s.source;

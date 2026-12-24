@@ -17,4 +17,11 @@ std::string systemLanguage();
 ///   Linux:   $XDG_CONFIG_HOME/OMT Audio Bridge (or ~/.config/...)
 std::filesystem::path settingsFolder();
 
+/// A text field of the plugin's window got / lost the keyboard. On Windows, the
+/// keys typed meanwhile go straight to it, before the DAW can take them as
+/// shortcuts or break the accents (text_input_win.cpp). `window` is the native
+/// window that contains the field. Nothing to do on the other systems.
+void typingStarted(void* window);
+void typingEnded(void* window);
+
 }  // namespace omtui::platform

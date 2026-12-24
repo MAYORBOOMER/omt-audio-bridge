@@ -178,6 +178,11 @@ int main(int argc, char** argv) {
         auto badge = authorBadge();
         check(badge && badge->getWidth() == 84 && badge->getHeight() == 84 && badge->getBestPlatformBitmapForScaleFactor(2)->getSize().x == 168,
               "author's badge: 84 px, with images for HiDPI");
+        auto logo = omtLogo();
+        check(logo && logo->getWidth() == LogoView::kLogoWidth && logo->getHeight() == LogoView::kLogoHeight &&
+                  logo->getBestPlatformBitmapForScaleFactor(2)->getSize().x == 2 * LogoView::kLogoWidth &&
+                  logo->getBestPlatformBitmapForScaleFactor(4)->getSize().y == 4 * LogoView::kLogoHeight,
+              "OMT logo: 30 x 37 px, with images for HiDPI");
     }
 
     DeinitModule();

@@ -15,9 +15,11 @@
 #include "omt_ui/strings.h"
 #include "omt_ui/theme.h"
 #include "omt_ui/widgets.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
 #include "public.sdk/source/vst/vstguieditor.h"
 #include "vstgui/lib/controls/icontrollistener.h"
+#include "vstgui/lib/controls/itexteditlistener.h"
 
 namespace VSTGUI {
 class CTextButton;
@@ -52,7 +54,10 @@ struct ValueFormat {
     bool parse(const std::string& typed, double& normalized) const;
 };
 
-class EditorBase : public Steinberg::Vst::VSTGUIEditor, public VSTGUI::IControlListener {
+class EditorBase : public Steinberg::Vst::VSTGUIEditor,
+                   public Steinberg::IPlugViewContentScaleSupport,
+                   public VSTGUI::IControlListener,
+                   private VSTGUI::ITextEditListener {
 public:
     explicit EditorBase(Steinberg::Vst::EditController* controller);
 
@@ -61,6 +66,12 @@ public:
     void valueChanged(VSTGUI::CControl* control) final;
     void controlBeginEdit(VSTGUI::CControl* control) final;
     void controlEndEdit(VSTGUI::CControl* control) final;
+
+    /// Windows display scale (1.25 = 125 %), given by the DAW: the window grows
+    /// with it. The layout does not change; only the frame's zoom does.
+    Steinberg::tresult PLUGIN_API setContentScaleFactor(ScaleFactor factor) final;
+    Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID iid, void** obj) final;
+    DELEGATE_REFCOUNT(Steinberg::Vst::VSTGUIEditor)
 
     /// Builds the views without a host window (open() calls it; the snapshot
     /// tools use it to draw offscreen).
@@ -117,6 +128,10 @@ protected:
 private:
     static constexpr int kTagTheme = 900, kTagLanguage = 901, kTagValueEdit = 100000;  // + parameter id
     void build();
+    void applyScale();
+    // A text field got / lost the keyboard (native control created / destroyed).
+    void onTextEditPlatformControlTookFocus(VSTGUI::CTextEdit*) final;
+    void onTextEditPlatformControlLostFocus(VSTGUI::CTextEdit*) final;
     void removeViews();
     void applyTheme();
     void syncParamControls();
@@ -126,6 +141,7 @@ private:
     const Theme* activeTheme_ = nullptr;  // the views point at this member
     unsigned language_ = 0;               // languageGeneration() the views were built with
     int gestures_ = 0;
+    double scale_ = 1.0;
     std::string statusTooltip_[3];
     bool closing_ = false;
     StatusKind statusKind_ = StatusKind::Neutral;

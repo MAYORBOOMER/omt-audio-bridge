@@ -34,7 +34,7 @@ using namespace omtreceive;
 
 namespace {
 
-enum class Scene { Normal, Offline, Prefetch, StereoMix, Renamed };
+enum class Scene { Normal, Offline, Prefetch, StereoMix, Renamed, Routed };
 
 void fakeStatus(ReceiveController* c, Scene scene, int meterCount, int active) {
     const bool offline = scene == Scene::Offline;
@@ -44,6 +44,11 @@ void fakeStatus(ReceiveController* c, Scene scene, int meterCount, int active) {
     a->setInt("hasSource", 1);
     a->setString("source", reinterpret_cast<const TChar*>(u"MOCK (Tone 8ch 48k)"));
     if (scene == Scene::Renamed) a->setString("openedAs", reinterpret_cast<const TChar*>(u"mock (TONE 8ch 48k)"));
+    if (scene == Scene::Routed) {
+        a->setString("source", reinterpret_cast<const TChar*>(u"ESTUDIO-PC (Matrix 1)"));
+        a->setString("openedAs", reinterpret_cast<const TChar*>(u"estudio-pc (matrix 1)"));  // redirectedTo goes first
+        a->setString("redirectedTo", reinterpret_cast<const TChar*>(u"ESTUDIO-PC (Voz)"));
+    }
     a->setInt("state", 2);
     a->setInt("channels", 8);
     a->setFloat("srcRate", 48000);
@@ -77,7 +82,7 @@ bool snapshot(Variant v, const std::string& path, Scene scene, int theme, const 
     auto* c = new ReceiveController(v);
     c->initialize(nullptr);
     c->setTheme(theme);
-    c->selectSource("MOCK (Tone 8ch 48k)");
+    c->selectSource(scene == Scene::Routed ? "ESTUDIO-PC (Matrix 1)" : "MOCK (Tone 8ch 48k)");
     if (v == Variant::Insert) {
         c->setParamNormalized(kParamInsertMode, 1.0);
         c->setParamNormalized(kParamGain, gainNormFromDb(-3.0));
@@ -139,6 +144,7 @@ int main(int argc, char** argv) {
             // Round 3: prefetch note (insert) and stereo mix (Multi). Also checks that the texts fit.
             ok = snapshot(Variant::Insert, dir + "/omt_receive_insert_prefetch" + suffix, Scene::Prefetch, theme, language) && ok;
             ok = snapshot(Variant::Insert, dir + "/omt_receive_insert_renamed" + suffix, Scene::Renamed, theme, language) && ok;
+            ok = snapshot(Variant::Insert, dir + "/omt_receive_insert_routed" + suffix, Scene::Routed, theme, language) && ok;
             ok = snapshot(Variant::Multi, dir + "/omt_receive_multi_mix" + suffix, Scene::StereoMix, theme, language) && ok;
         }
     }

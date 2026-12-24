@@ -1,6 +1,6 @@
 # Shared user interface / Interfaz común
 
-`omt_ui_common` (static library): what the editors of OMT Receive, OMT Receive Multi and OMT Send share. MIT license, except the author's mark (see `resources/NOTICE.md`).
+`omt_ui_common` (static library): what the editors of OMT Receive, OMT Receive Multi and OMT Send share. MIT license, except the author's mark and the OMT logo (see `resources/NOTICE.md`).
 
 | File | What |
 |---|---|
@@ -10,6 +10,7 @@
 | `include/omt_ui/strings.h` | `tr(Str::key)`: texts in the current language |
 | `lang/*.inc` | The texts, one file per language |
 | `source/platform_*.cpp` | The only operating system calls (system language, settings folder) |
+| `source/text_input_win.cpp` | Windows: while a text field is in use, the typing keys go to it before the DAW sees them (accents, letters that are shortcuts) |
 
 ## Add a language / Agregar un idioma
 
@@ -32,6 +33,10 @@ The menu next to the theme button: *Auto*, *English*, *Español*. It applies at 
 
 - Windows: `%APPDATA%\OMT Audio Bridge\`
 - macOS: `~/Library/Application Support/OMT Audio Bridge/`
+
+## Display scale / Escala de pantalla
+
+The window follows the scale that the DAW gives through `IPlugViewContentScaleSupport` (Windows, 125 %, 150 %…). Write every position for 100 %: `EditorBase` zooms the whole frame. A DAW that does not give it shows the window at 100 %.
 
 ## Write an editor / Hacer un editor
 

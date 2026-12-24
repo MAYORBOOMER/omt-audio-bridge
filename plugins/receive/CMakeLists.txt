@@ -55,4 +55,17 @@ if(OMTAUDIO_BUILD_CORE_TESTS OR OMTAUDIO_BUILD_TESTS)
     target_include_directories(omt_receive_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
     target_link_libraries(omt_receive_snapshot PRIVATE omt_receive omt_ui_common sdk_hosting)
     set_target_properties(omt_receive_snapshot PROPERTIES FOLDER "OMT Audio Bridge")
+
+    # Routing texts and display scale (no window): ctest -R omt_receive_editor_test
+    add_executable(omt_receive_editor_test
+        tests/receive_editor_test.cpp
+        ${PROJECT_SOURCE_DIR}/plugins/bridge/source/bridge_factory.cpp
+        ${PROJECT_SOURCE_DIR}/third_party/vst3sdk/public.sdk/source/main/pluginfactory.cpp)
+    target_include_directories(omt_receive_editor_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
+    target_link_libraries(omt_receive_editor_test PRIVATE omt_receive omt_ui_common sdk_hosting)
+    set_target_properties(omt_receive_editor_test PROPERTIES FOLDER "OMT Audio Bridge")
+    if(MSVC)
+        target_compile_options(omt_receive_editor_test PRIVATE /utf-8)
+    endif()
+    add_test(NAME omt_receive_editor_test COMMAND omt_receive_editor_test)
 endif()

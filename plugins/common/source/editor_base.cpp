@@ -8,7 +8,9 @@
 #include "vstgui/lib/cframe.h"
 #include "vstgui/lib/cvstguitimer.h"
 #include "vstgui/lib/controls/cbuttons.h"
+#include "platform.h"
 #include "vstgui/lib/platform/iplatformfont.h"
+#include "vstgui/lib/platform/iplatformframe.h"
 #if SMTG_OS_LINUX
 #include "linux_run_loop.h"
 #include "vstgui/lib/platform/iplatformframecallback.h"
@@ -27,8 +29,12 @@ const CRect kStatusBox(kX0, 174, kX1, 250);
 const CRect kNoticeBox(kX0, 258, kX1, 286);
 const CRect kFooter(kX0, 594, kWidth - 22, kHeight - 6);
 
+Steinberg::ViewRect scaledSize(double scale) {
+    return {0, 0, static_cast<Steinberg::int32>(std::lround(kWidth * scale)), static_cast<Steinberg::int32>(std::lround(kHeight * scale))};
+}
+
 Steinberg::ViewRect* editorSize() {
-    static Steinberg::ViewRect size(0, 0, kWidth, kHeight);
+    static Steinberg::ViewRect size = scaledSize(1);
     return &size;  // EditorView copies it
 }
 
@@ -145,7 +151,45 @@ bool EditorBase::createFrame() {
     frame = new CFrame(CRect(0, 0, kWidth, kHeight), this);
     frame->enableTooltips(true);  // off by default in VSTGUI
     build();
+    applyScale();
     return true;
+}
+
+// ----------------------------------------------------------- display scale --
+void EditorBase::applyScale() {
+    const Steinberg::ViewRect size = scaledSize(scale_);
+    frame->setZoom(scale_);
+    frame->setSize(size.getWidth(), size.getHeight());  // whole pixels
+}
+
+Steinberg::tresult PLUGIN_API EditorBase::setContentScaleFactor(ScaleFactor factor) {
+    if (!(factor >= 0.5f && factor <= 8.0f)) return Steinberg::kInvalidArgument;  // NaN too
+    if (std::fabs(factor - scale_) < 1e-4) return Steinberg::kResultTrue;
+    scale_ = factor;
+    Steinberg::ViewRect size = scaledSize(scale_);
+    setRect(size);  // what getSize() answers, also before the window opens
+    if (frame) {
+        frame->setFocusView(nullptr);  // the native text field does not follow the zoom
+        applyScale();
+        if (plugFrame) plugFrame->resizeView(this, &size);
+    }
+    return Steinberg::kResultTrue;
+}
+
+Steinberg::tresult PLUGIN_API EditorBase::queryInterface(const Steinberg::TUID iid, void** obj) {
+#if !SMTG_OS_MACOS  // macOS scales the windows itself
+    QUERY_INTERFACE(iid, obj, Steinberg::IPlugViewContentScaleSupport::iid, Steinberg::IPlugViewContentScaleSupport)
+#endif
+    return VSTGUIEditor::queryInterface(iid, obj);
+}
+
+// ------------------------------------------------------------------ typing --
+void EditorBase::onTextEditPlatformControlTookFocus(CTextEdit*) {
+    if (frame && frame->getPlatformFrame()) platform::typingStarted(frame->getPlatformFrame()->getPlatformRepresentation());
+}
+
+void EditorBase::onTextEditPlatformControlLostFocus(CTextEdit*) {
+    if (frame && frame->getPlatformFrame()) platform::typingEnded(frame->getPlatformFrame()->getPlatformRepresentation());
 }
 
 void PLUGIN_API EditorBase::close() {
@@ -189,7 +233,7 @@ void EditorBase::build() {
     frame->addView(background_);
 
     // ---- header
-    frame->addView(new LogoView(CRect(26, 23, 60, 57)));
+    frame->addView(new LogoView(CRect(28, 22, 28 + LogoView::kLogoWidth, 22 + LogoView::kLogoHeight), omtLogo()));
     addLabel(CRect(68, 17, 590, 44), title(), Role::Title);
     addLabel(CRect(68, 44, 590, 62), subtitle(), Role::Dim);
     std::vector<std::string> names{tr(Str::language_auto)};
@@ -252,6 +296,7 @@ ThemedSlider* EditorBase::addParamSlider(const CRect& slider, const CRect& numbe
     paramControls_[static_cast<int>(id)] = s;
     auto* v = new ValueEdit(number, this, kTagValueEdit + static_cast<int>(id));
     v->setTooltipText(tr(Str::value_tooltip));
+    v->registerTextEditListener(this);
     frame->addView(v);
     values_[static_cast<int>(id)] = {v, format};
     return s;
@@ -270,11 +315,12 @@ CTextEdit* EditorBase::addTextField(const CRect& r, int tag) {
     background_->addField(r);
     CRect inner = r;
     inner.inset(3, 3);
-    auto* e = new CTextEdit(inner, this, tag, "");
+    auto* e = new TextField(inner, this, tag, "");
     e->setStyle(CParamDisplay::kNoFrame);
     e->setFont(fontField());
     e->setHoriAlign(kLeftText);
     e->setTextInset(CPoint(7, 0));
+    e->registerTextEditListener(this);
     frame->addView(e);
     textFields_.push_back(e);
     return e;

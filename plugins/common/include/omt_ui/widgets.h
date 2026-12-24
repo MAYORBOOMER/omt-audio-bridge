@@ -85,50 +85,23 @@ inline void chevron(CDrawContext* ctx, const CRect& field, const CColor& c) {
     ctx->drawGraphicsPath(p, CDrawContext::kPathStroked);
 }
 
-/// OMT logo ring, traced from "INTERFAZ VISUAL/OMTLogo.png" (226 x 282 px):
-/// rounded-rectangle-like ring in four colours whose joints are arrow tips.
-/// Always drawn with its original proportions and colours, in both themes.
+/// The official OMT logo (resources/omt_logo_*.png), only resized: see
+/// resources/NOTICE.md. `logo` comes from omtLogo() and can be null; then
+/// nothing is drawn (never an imitation).
 class LogoView : public CView {
 public:
-    explicit LogoView(const CRect& r) : CView(r) { setMouseEnabled(false); }
+    static constexpr double kLogoWidth = 30, kLogoHeight = 37;  // proportions of O-Logo-Alpha.png
+
+    LogoView(const CRect& r, SharedPointer<CBitmap> logo) : CView(r), logo_(std::move(logo)) { setMouseEnabled(false); }
 
     void draw(CDrawContext* ctx) override {
         ctx->setDrawMode(kAntiAliasing | kNonIntegralMode);
-        const CRect v = getViewSize();
-        const double k = std::min(v.getWidth() / 226.0, v.getHeight() / 282.0);
-        const CPoint c = v.getCenter();
-        auto at = [&](double x, double y) { return CPoint(c.x + x * k, c.y + y * k); };  // logo px from its centre
-        // Superellipse point; angle in degrees, 0 = right, 90 = down.
-        auto ring = [&](double deg, double rx, double ry, double n) {
-            const double a = deg * 3.14159265358979323846 / 180.0;
-            const double cs = std::cos(a), sn = std::sin(a);
-            const double x = std::copysign(std::pow(std::fabs(cs), 2 / n), cs);
-            const double y = std::copysign(std::pow(std::fabs(sn), 2 / n), sn);
-            return at(rx * x, ry * y);
-        };
-        // Quadrants clockwise. Each ends in an arrow tip that enters the next one.
-        struct Part { double a0; CColor colour; CPoint tail, tip; };
-        const CPoint left = at(-84, -27), top = at(21, -117), right = at(85, 24), bottom = at(-21, 116);
-        const Part parts[] = {
-            {180, CColor(8, 58, 88), left, top},         // navy, top left
-            {270, CColor(106, 181, 229), top, right},    // sky, top right
-            {0, CColor(46, 151, 213), right, bottom},    // blue, bottom right
-            {90, CColor(0, 102, 163), bottom, left},     // deep blue, bottom left
-        };
-        for (const Part& p : parts) {
-            SharedPointer<CGraphicsPath> path = owned(ctx->createGraphicsPath());
-            if (!path) continue;
-            constexpr int n = 24;
-            path->beginSubpath(p.tail);
-            for (int i = 0; i <= n; ++i) path->addLine(ring(p.a0 + 90.0 * i / n, 113, 141, 2.5));
-            path->addLine(p.tip);
-            for (int i = n; i >= 0; --i) path->addLine(ring(p.a0 + 90.0 * i / n, 56, 93.5, 2.65));
-            path->closeSubpath();
-            ctx->setFillColor(p.colour);
-            ctx->drawGraphicsPath(path, CDrawContext::kPathFilled);
-        }
+        if (logo_) logo_->draw(ctx, getViewSize());
         setDirty(false);
     }
+
+private:
+    SharedPointer<CBitmap> logo_;
 };
 
 class ThemeButton : public CControl {
@@ -365,6 +338,19 @@ private:
     const Theme* const* theme_;
 };
 
+/// Text field. While typing, Windows' own control covers the hint except for its
+/// lowest pixels, so the hint is not drawn then.
+class TextField : public CTextEdit {
+public:
+    using CTextEdit::CTextEdit;
+
+    void draw(CDrawContext* ctx) override {
+        if (!platformControl) return CTextEdit::draw(ctx);
+        drawBack(ctx);
+        setDirty(false);
+    }
+};
+
 /// A number that is read as text ("-6.0 dB") and typed as a number: a double
 /// click opens the edition. The listener is called only if the text changed.
 class ValueEdit : public CTextEdit {
@@ -439,8 +425,10 @@ private:
     const Theme* const* theme_;
 };
 
-/// Badge embedded in the binary (resources/mayor_boomer_*.png).
+/// Images embedded in the binary (resources/*.png), sharp on HiDPI screens.
+/// Null if the system cannot decode them.
 SharedPointer<CBitmap> authorBadge();
+SharedPointer<CBitmap> omtLogo();
 
 /// The 32 channels of the OMT source: who fills each one. In shared mode a
 /// click chooses this track's first channel.

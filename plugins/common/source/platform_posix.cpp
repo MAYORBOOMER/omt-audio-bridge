@@ -18,4 +18,7 @@ std::filesystem::path settingsFolder() {
     return {};
 }
 
+void typingStarted(void*) {}
+void typingEnded(void*) {}
+
 }  // namespace omtui::platform

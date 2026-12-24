@@ -11,9 +11,17 @@ zlib, Apache-2.0); nothing GPL/AGPL.** Whoever adds a dependency adds it here.
 | .NET runtime (Native AOT) | compiled into libomt.dll | — | MIT | yes (inside `libomt.dll`) |
 | VST 3 SDK (Steinberg) | v3.8.1_build_84 | `third_party/vst3sdk` (git submodule) | MIT | yes (statically linked) |
 | VSTGUI (Steinberg) | bundled with VST 3 SDK 3.8.1 | `third_party/vst3sdk/vstgui4` | BSD-3-Clause | yes (statically linked) |
+| OMT logo (StudioCoast Pty Ltd) | `O-Logo-Alpha.png`, 2025 | `plugins/common/resources/omt_logo_*.png` | **OMT Logos license, not MIT** | yes (picture in the plugin window) |
 
 Not used: JUCE (AGPLv3/commercial), libvmx (video only, not needed for audio),
 libomtnet.dll as a separate file.
+
+**The OMT logo is not covered by this project's MIT license.** OMT logo ©
+StudioCoast Pty Ltd, used under the OMT Logos license (full text below); OMT
+Audio Bridge is an independent project, not endorsed by StudioCoast. The logo is
+the official file, only resized. It is artwork, not a code dependency. If you
+reuse this code in software that does not implement OMT through the official
+library, remove the logo.
 
 **Trademark:** VST is a registered trademark of Steinberg Media Technologies
 GmbH. This project's product name deliberately avoids "VST"; if the VST logo or
@@ -137,4 +145,35 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE 
 OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE  OF THIS SOFTWARE, EVEN IF ADVISED
 OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## OMT logo — OMT Logos license (not MIT)
+
+https://github.com/openmediatransport/Logos · applies only to `plugins/common/resources/omt_logo_*.png`
+
+```
+Copyright (c) 2025, StudioCoast Pty Ltd
+All rights reserved.
+
+The accompanying logos (the “Logos”) are proprietary visual marks of StudioCoast Pty Ltd. 
+While the Logos are licensed under the terms below, they may also be protected as trademarks, trade dress, or similar intellectual property in certain jurisdictions.
+
+Redistribution and use of the Logos, with or without modification, are permitted provided that the following conditions are met:
+
+Usage Restriction
+The Logos may only be used in connection with software or hardware that implements the Open Media Transport (OMT) protocol via the official library available at https://www.openmediatransport.org
+Use of the Logos in any other context, including but not limited to representing unrelated products, services, organizations, or protocols, is expressly prohibited.
+
+Preservation of Integrity
+The Logos must not be altered in a way that misrepresents their origin or suggests endorsement by StudioCoast Pty Ltd beyond the scope described in this license.
+Acceptable modifications include resizing necessary for display, provided such changes do not distort or dilute the visual identity of the Logos.
+
+No Endorsement Without Permission
+Neither the name of StudioCoast Pty Ltd nor the names of its contributors may be used to endorse or promote products or services without prior written permission.
+
+Revocation Clause
+Any use of the Logos in violation of this license will result in immediate termination of rights granted herein.
+
+DISCLAIMER
+THE LOGOS ARE PROVIDED BY THE COPYRIGHT HOLDER AND CONTRIBUTORS “AS IS” AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THE LOGOS, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

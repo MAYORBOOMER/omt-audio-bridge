@@ -27,4 +27,7 @@ std::filesystem::path settingsFolder() {
     return std::filesystem::path(home) / "Library" / "Application Support" / "OMT Audio Bridge";
 }
 
+void typingStarted(void*) {}
+void typingEnded(void*) {}
+
 }  // namespace omtui::platform

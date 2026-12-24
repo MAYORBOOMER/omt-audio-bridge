@@ -98,6 +98,27 @@ void decompose(uint32_t c, std::vector<uint32_t>& out) {
     out.push_back(c);
 }
 
+/// Canonical decomposition with the marks in canonical order; optionally in
+/// lower case and with "." as "-".
+std::string canonicalForm(const std::string& text, bool lower, bool foldDots) {
+    // lower case -> canonical decomposition -> lower case again (for letters
+    // whose lower case is not a single code point, e.g. U+0130, whose NFD has an
+    // upper-case base) -> canonical order of combining marks -> "." as "-".
+    std::vector<uint32_t> cps, d;
+    for (uint32_t c : decodeUtf8(text)) decompose(lower ? lowerOf(c) : c, d);
+    cps.reserve(d.size());
+    for (uint32_t c : d) cps.push_back(foldDots && c == '.' ? uint32_t{'-'} : lower ? lowerOf(c) : c);
+    for (size_t i = 1; i < cps.size(); ++i) {  // stable insertion sort of each run of marks by class
+        const uint32_t k = cccOf(cps[i]);
+        if (k == 0) continue;
+        for (size_t j = i; j > 0 && cccOf(cps[j - 1]) > k; --j) std::swap(cps[j], cps[j - 1]);
+    }
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (uint32_t c : cps) appendUtf8(out, c);
+    return out;
+}
+
 std::string fnvHex(const std::string& s, bool asciiLower) {
     uint64_t h = 14695981039346656037ull;  // FNV-1a 64
     for (unsigned char c : s) {
@@ -170,24 +191,7 @@ std::string tagValue(const std::string& text, const char* key) {
 
 const char* unicodeTablesVersion() { return OMTAUDIO_UNICODE_VERSION; }
 
-std::string canonicalSourceName(const std::string& name) {
-    // lower case -> canonical decomposition -> lower case again (for letters
-    // whose lower case is not a single code point, e.g. U+0130, whose NFD has an
-    // upper-case base) -> canonical order of combining marks -> "." as "-".
-    std::vector<uint32_t> cps, d;
-    for (uint32_t c : decodeUtf8(name)) decompose(lowerOf(c), d);
-    cps.reserve(d.size());
-    for (uint32_t c : d) cps.push_back(c == '.' ? uint32_t{'-'} : lowerOf(c));
-    for (size_t i = 1; i < cps.size(); ++i) {  // stable insertion sort of each run of marks by class
-        const uint32_t k = cccOf(cps[i]);
-        if (k == 0) continue;
-        for (size_t j = i; j > 0 && cccOf(cps[j - 1]) > k; --j) std::swap(cps[j], cps[j - 1]);
-    }
-    std::string out;
-    out.reserve(name.size() + 8);
-    for (uint32_t c : cps) appendUtf8(out, c);
-    return out;
-}
+std::string canonicalSourceName(const std::string& name) { return canonicalForm(name, true, true); }
 
 std::string canonicalSourceAddress(const std::string& fullName) {
     std::string host, name;
@@ -229,17 +233,55 @@ PeerIdentity checkSourceIdentity(const std::string& senderVersion, const std::st
     return PeerIdentity::Ok;  // sender without our tag (OBS, vMix, ...)
 }
 
+std::vector<std::string> withoutRepeatedSources(const std::vector<std::string>& discovered) {
+    struct Entry {
+        std::string key, exact;  // canonical form without and with case
+        int capitals = 0;
+        bool ascii = true, asciiCapital = false;
+    };
+    std::vector<Entry> e(discovered.size());
+    for (size_t i = 0; i < e.size(); ++i) {
+        const std::string& s = discovered[i];
+        e[i].ascii = std::all_of(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+        if (e[i].ascii) continue;  // announced as written: never repeated
+        e[i].key = canonicalForm(s, true, false);
+        e[i].exact = canonicalForm(s, false, false);
+        e[i].asciiCapital = std::any_of(s.begin(), s.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+        for (uint32_t c : decodeUtf8(s)) e[i].capitals += lowerOf(c) != c;
+    }
+    std::vector<std::string> out;
+    for (size_t i = 0; i < e.size(); ++i) {
+        bool repeated = false;
+        for (size_t k = 0; k < e.size() && !repeated && !e[i].ascii; ++k) {
+            if (k == i || e[k].ascii || e[k].key != e[i].key) continue;
+            // i is k as Windows announces it: no capitals (but a few letters that
+            // our tables have and Windows may not change).
+            const bool loweredCopy = e[i].capitals < e[k].capitals && !e[i].asciiCapital &&
+                                     (e[i].capitals == 0 || e[k].asciiCapital);
+            // The same text, precomposed and decomposed: keep the first.
+            const bool sameText = e[i].exact == e[k].exact && k < i;
+            repeated = loweredCopy || sameText;
+        }
+        if (!repeated) out.push_back(discovered[i]);
+    }
+    return out;
+}
+
 std::string resolveSourceAddress(const std::string& requested, const std::vector<std::string>& discovered) {
     const std::string key = canonicalSourceAddress(requested);
     if (key.empty()) return requested;  // omt://... or unusual
     if (std::find(discovered.begin(), discovered.end(), requested) != discovered.end()) return requested;
-    const std::string* found = nullptr;
+    std::vector<std::string> same, sameDots;  // sameDots: also equal in "." and "-"
+    const std::string strictKey = canonicalForm(requested, true, false);
     for (const auto& d : discovered) {
         if (canonicalSourceAddress(d) != key) continue;
-        if (found && *found != d) return requested;  // ambiguous: do not guess
-        found = &d;
+        same.push_back(d);
+        if (canonicalForm(d, true, false) == strictKey) sameDots.push_back(d);
     }
-    return found ? *found : requested;
+    // One source may be listed twice (its own spelling and the one of Windows).
+    const auto found = withoutRepeatedSources(sameDots.empty() ? same : sameDots);
+    const bool one = !found.empty() && std::all_of(found.begin(), found.end(), [&](const auto& f) { return f == found[0]; });
+    return one ? found[0] : requested;  // several: do not guess
 }
 
 }  // namespace omtaudio::detail

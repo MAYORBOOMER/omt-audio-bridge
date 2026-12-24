@@ -1069,6 +1069,78 @@ static void testSourceNames() {
           "sourceNameKey");
 }
 
+// In the program that creates a source with accents, libomt lists it twice: as
+// written and as Windows announces it to everybody (lower case).
+static void testRepeatedSources() {
+    std::printf("[source listed twice: as written and in lower case]\n");
+    using List = std::vector<std::string>;
+    using detail::resolveSourceAddress;
+    using detail::withoutRepeatedSources;
+    const std::string bat = "PC (Bater\xC3\xAD" "a)", batLow = "pc (bater\xC3\xAD" "a)", batNfd = "PC (Bateri\xCC\x81" "a)",
+                      batUp = "PC (BATER\xC3\x8D" "A)", batOther = "NOTEBOOK (Bater\xC3\xAD" "a)",
+                      batOtherLow = "notebook (bater\xC3\xAD" "a)";
+    const auto keeps = [](const List& in, const List& want) { return withoutRepeatedSources(in) == want; };
+    CHECK(keeps({bat, "PC (Voz)", batLow}, {bat, "PC (Voz)"}) && keeps({batLow, "PC (Voz)", bat}, {"PC (Voz)", bat}),
+          "one entry, the one with capitals, in any order");
+    CHECK(keeps({batLow}, {batLow}), "only the lower-case one (source of another program)");
+    CHECK(keeps({bat, batLow, batOther, batOtherLow}, {bat, batOther}), "same name on two computers: both stay");
+    CHECK(keeps({bat, batOtherLow}, {bat, batOtherLow}), "same name, the other computer in lower case: both stay");
+    CHECK(keeps({"PC (Mix)", "PC (MIX)", "pc (mix)"}, {"PC (Mix)", "PC (MIX)", "pc (mix)"}), "ASCII names: untouched");
+    CHECK(keeps({bat, batUp}, {bat, batUp}) && keeps({bat, batUp, batLow}, {bat, batUp}), "two spellings with capitals: both stay");
+    CHECK(keeps({bat, batNfd, batLow}, {bat}), "NFC and NFD of the same text");
+    const std::string dot = "PC (Bater\xC3\xAD" "a 2.0)", dash = "PC (Bater\xC3\xAD" "a 2-0)", dashLow = "pc (bater\xC3\xAD" "a 2-0)";
+    CHECK(keeps({dot, dash, dashLow}, {dot, dash}) && keeps({dot, dashLow}, {dot, dashLow}), "\".\" and \"-\" are not joined");
+    CHECK(keeps({"PC (\xD0\x93\xD0\xBE\xD0\xBB)", "pc (\xD0\xB3\xD0\xBE\xD0\xBB)"}, {"PC (\xD0\x93\xD0\xBE\xD0\xBB)"}), "Cyrillic");
+    CHECK(keeps({"PC (\xE3\x83\x9C\xC3)", "pc (\xE3\x83\x9C\xC3)"}, {"PC (\xE3\x83\x9C\xC3)"}), "letters without case, broken UTF-8");
+    CHECK(keeps({}, {}), "empty list");
+
+    // Lookup with both forms listed.
+    CHECK(resolveSourceAddress(batNfd, {batLow, bat}) == bat, "saved in NFD");
+    CHECK(resolveSourceAddress(batUp, {bat, batLow}) == bat, "saved with other capitals");
+    CHECK(resolveSourceAddress(batLow, {bat, batLow}) == batLow && resolveSourceAddress(bat, {bat, batLow}) == bat, "exact name wins");
+    CHECK(resolveSourceAddress(dot, {dash, dashLow}) == dash, "saved with a dot");
+    CHECK(resolveSourceAddress("pc (BATER\xC3\x8D" "A 2.0)", {dash, dashLow, dot}) == dot, "same dots first");
+    CHECK(resolveSourceAddress(batNfd, {batUp, "PC (bATER\xC3\xAD" "A)"}) == batNfd, "really ambiguous: unchanged");
+    CHECK(resolveSourceAddress(batNfd, {batOther, batOtherLow}) == batNfd, "another computer: unchanged");
+
+    // Whole path: the virtual source plays the lower-case entry of Windows.
+    {
+        auto tx = SenderHandle::acquire("Bater\xC3\xAD" "a", 1);
+        tx->prepare(48000, 480);
+        const std::string own = "MOCK (Bater\xC3\xAD" "a)", low = "mock (bater\xC3\xAD" "a)";
+        mock::setRedirect(low, own);
+        std::vector<float> in(480), out(480);
+        runRealtime(48000, 480, 0.3, [&](int) {  // both forms listed before the receivers look
+            const float* p[1] = {in.data()};
+            tx->write(0, 1, p, 480, 48000);
+        });
+        auto rx = ReceiverHandle::acquire("MOCK (Bateri\xCC\x81" "a)");  // project saved in NFD
+        auto rxLow = ReceiverHandle::acquire(low);                       // project saved with the other entry
+        rx->prepare(48000, 480);
+        rxLow->prepare(48000, 480);
+        double level = 0, levelLow = 0;
+        int ownListed = 0, lowListed = 0;
+        int64_t n = 0;
+        runRealtime(48000, 480, 1.5, [&](int) {
+            for (float& v : in) v = static_cast<float>(0.3 * std::sin(2 * kPi * 440.0 * double(n++) / 48000));
+            const float* p[1] = {in.data()};
+            tx->write(0, 1, p, 480, 48000);
+            float* o[1] = {out.data()};
+            rxLow->read(0, 1, o, 480, 48000);
+            levelLow = rms(out);
+            rx->read(0, 1, o, 480, 48000);
+            level = rms(out);
+        });
+        for (const auto& s : listSources()) ownListed += s == own, lowListed += s == low;
+        std::printf("  listed: own %d, lower case %d | NFD opened \"%s\" rms %.2f | lower case rms %.2f\n", ownListed, lowListed,
+                    rx->status().openedAs.c_str(), level, levelLow);
+        CHECK(ownListed == 1 && lowListed == 0, "listSources");
+        CHECK(rx->status().openedAs == own && level > 0.15, "receiver saved in NFD");
+        CHECK(rxLow->status().openedAs == low && levelLow > 0.15, "receiver saved with the entry that is no longer shown");
+    }
+    mock::clearRedirects();
+}
+
 // End to end with the mock: the sender announces "." as "-", two spellings of
 // one announced name share one source, and a receiver saved with another
 // spelling finds it.
@@ -1412,6 +1484,7 @@ int main(int argc, char** argv) {
     if (want("testPeerInfo")) testPeerInfo(mock::PeerInfo::Flicker);
     if (want("testSourceGoneDuringRetry")) testSourceGoneDuringRetry();
     if (want("testSourceNames")) testSourceNames();
+    if (want("testRepeatedSources")) testRepeatedSources();
     if (want("testSourceNamesEndToEnd")) testSourceNamesEndToEnd();
     if (want("testRedirectTracker")) testRedirectTracker();
     for (int d : {0, 100, -100})

@@ -33,7 +33,9 @@ BackendInfo backendInfo();
 /// Sources visible on the network, as "HOST (Name)". Non-blocking: returns what
 /// discovery (mDNS/DNS-SD, or the OMT discovery server) has found so far; the
 /// first call right after start-up may be empty, so call again from a UI timer
-/// or a "refresh" button. Call from a non-audio thread.
+/// or a "refresh" button. Call from a non-audio thread. A source of this same
+/// program with non-ASCII letters, which Windows also announces in lower case, is
+/// listed once, as it was written.
 std::vector<std::string> listSources();
 
 /// Splits "HOST (Name)" into host and name. Returns false if not in that form.

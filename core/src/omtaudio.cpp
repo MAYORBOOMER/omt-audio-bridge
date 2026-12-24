@@ -109,7 +109,7 @@ BackendInfo backendInfo() { return detail::backend().info(); }
 
 std::vector<std::string> listSources() {
     try {
-        return detail::backend().discover();
+        return detail::withoutRepeatedSources(detail::backend().discover());
     } catch (...) {
         return {};
     }

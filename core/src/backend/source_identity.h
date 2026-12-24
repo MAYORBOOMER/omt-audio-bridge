@@ -53,11 +53,20 @@ std::string sourceIdentityTags(const std::string& fullName);
 /// address cannot be checked (omt://..., not "HOST (Name)").
 PeerIdentity checkSourceIdentity(const std::string& senderVersion, const std::string& requestedAddress);
 
+/// The list to show to the user. In the program that creates "PC (Batería)",
+/// libomt lists it twice: as created, and as Windows announces it, "pc (batería)".
+/// Only the first is kept. Compares host and name; names that differ in "." and
+/// "-", or that only have ASCII letters (Windows keeps their case), are left
+/// alone, and so are two spellings that both have capitals: those may be
+/// different sources. Never use it on what the receiver or the routing look up.
+std::vector<std::string> withoutRepeatedSources(const std::vector<std::string>& discovered);
+
 /// The entry of `discovered` to open for `requested`: `requested` itself if it
-/// is listed (or is omt://..., or unusual); otherwise the ONE entry with the
+/// is listed (or is omt://..., or unusual); otherwise the ONE source with the
 /// same canonical address (e.g. a project saved "PC (Batería)" and the source
-/// is now announced by another program as "pc (batería)"). With none or several
-/// such entries, `requested` unchanged.
+/// is now announced by another program as "pc (batería)"). A source listed twice
+/// (see withoutRepeatedSources) counts as one, and one with the same "." and "-"
+/// goes first. With none or several, `requested` unchanged.
 std::string resolveSourceAddress(const std::string& requested, const std::vector<std::string>& discovered);
 
 const char* unicodeTablesVersion();
